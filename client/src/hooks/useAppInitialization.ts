@@ -89,10 +89,18 @@ const hasPendingOfflineExclusions = (): boolean => {
   }
 };
 
-const applyServerPlaybackState = (
+export const applyServerPlaybackState = (
   serverState: any,
   currentStore: any
 ) => {
+  const liveStore = usePlayerStore.getState();
+  if ((liveStore.playActionId > 0 && liveStore.isPlaying) || (currentStore?.playActionId > 0 && currentStore?.isPlaying)) {
+    if (!liveStore.isSessionHydrated) {
+      usePlayerStore.setState({ isSessionHydrated: true });
+    }
+    return;
+  }
+
   const serverUpdatedAt = serverState.updated_at || 0;
   const serverPosMs = Math.round((serverState.position || 0) * 1000);
   const serverQueueExists = Array.isArray(serverState.queue) && serverState.queue.length > 0;
@@ -257,6 +265,7 @@ export function useAppInitialization() {
     let cancelled = false;
     let deferredIdleId: number | null = null;
     let deferredTimerId: ReturnType<typeof setTimeout> | null = null;
+    let hydrationFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     if (isAuthenticated) {
       fetchStarred().then(data => {
@@ -337,6 +346,12 @@ export function useAppInitialization() {
         }
       }
 
+      hydrationFallbackTimer = setTimeout(() => {
+        if (!cancelled && !usePlayerStore.getState().isSessionHydrated) {
+          usePlayerStore.setState({ isSessionHydrated: true });
+        }
+      }, 2000);
+
       fetchPlaybackState().then(serverState => {
         const holadState = useHoladStore.getState();
         // If Holad Connect socket is connected and already has an active room snapshot from the server,
@@ -386,11 +401,19 @@ export function useAppInitialization() {
       }).catch(e => {
         console.warn("[Holad] Failed to fetch server playback state, keeping local cache as offline fallback", e);
         usePlayerStore.setState({ isSessionHydrated: true });
+      }).finally(() => {
+        if (hydrationFallbackTimer !== null) {
+          clearTimeout(hydrationFallbackTimer);
+          hydrationFallbackTimer = null;
+        }
       });
     }
 
     return () => {
       cancelled = true;
+      if (hydrationFallbackTimer !== null) {
+        clearTimeout(hydrationFallbackTimer);
+      }
       if (deferredIdleId !== null && typeof window !== 'undefined' && typeof (window as any).cancelIdleCallback === 'function') {
         (window as any).cancelIdleCallback(deferredIdleId);
       }
@@ -474,8 +497,8 @@ export function useAppInitialization() {
               currentStore.setIsSessionHydrated(true);
             }).catch(() => {});
           }
-        } else {
-          // Unconditional SSOT sync from server
+        } else if (!(currentStore.playActionId > 0 && currentStore.isPlaying)) {
+          // Unconditional SSOT sync from server only if user has not started local playback
           applyServerPlaybackState(serverState, currentStore);
         }
       }).catch(() => {});

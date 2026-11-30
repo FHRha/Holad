@@ -60,6 +60,7 @@ export const createPlaybackSlice: StateCreator<
     const store = useHoladStore.getState();
     const isRemote = (
       store.connectionStatus === 'connected' &&
+      Boolean(store.socket?.connected) &&
       store.roomId !== null &&
       store.activeDeviceId !== null &&
       store.activeDeviceId !== store.deviceId

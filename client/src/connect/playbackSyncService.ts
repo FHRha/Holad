@@ -179,7 +179,12 @@ export function setupPlaybackSubscriptions(): void {
       const queueVersionChanged = state.queueVersion !== prevState?.queueVersion;
 
       if (isPlayingChanged || indexChanged || queueChanged || rateChanged || shuffleChanged || repeatChanged || queueVersionChanged) {
-        const positionMs = getCurrentPositionMs(state);
+        const prevTrackId = prevState?.queue?.[prevState?.currentIndex]?.id;
+        const nextTrackId = state.queue?.[state.currentIndex]?.id;
+        const trackChanged = indexChanged || (prevTrackId !== nextTrackId);
+        // On track/index change, engine.getCurrentTime() may still hold the previous track's position
+        // before the engine finishes loading the new track; use initialPosition (in ms, 0 on skip).
+        const positionMs = trackChanged ? Math.round(state.initialPosition || 0) : getCurrentPositionMs(state);
         const currentTrack = state.queue[state.currentIndex];
 
         const compactQueue: TrackCompact[] = (state.queue || []).map(t => ({

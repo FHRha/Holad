@@ -195,6 +195,13 @@ export default function MainContent() {
     mountedRef.current = true;
     initLibraryAutoRefresh();
     loadContent();
+    const settleFallbackTimer = setTimeout(() => {
+      if (mountedRef.current) {
+        setAlbumsSettled(true);
+        setRecentSettled(true);
+        setGenresSettled(true);
+      }
+    }, 2500);
     const unsubscribe = subscribeLibraryInvalidation(() => {
       if (mountedRef.current) {
         cachedMainContent = null;
@@ -203,6 +210,7 @@ export default function MainContent() {
     });
     return () => {
       mountedRef.current = false;
+      clearTimeout(settleFallbackTimer);
       unsubscribe();
     };
   }, []);

@@ -159,6 +159,7 @@ describe('Holad Connect v2 Client Architecture', () => {
         roomId: 'active-room',
         activeDeviceId: 'other-device-id',
         connectionStatus: 'connected',
+        socket: { connected: true, emit: vi.fn() } as any,
       });
       usePlayerStore.setState({ isPlaying: false });
 
@@ -444,6 +445,48 @@ describe('Holad Connect v2 Client Architecture', () => {
       expect(playerState.isShuffle).toBe(true);
       expect(playerState.repeatMode).toBe('one');
       expect(playerState.queueVersion).toBe('v2');
+    });
+
+    it('protects active device initialPosition and currentIndex from stale holad_syncState echo on track mismatch', () => {
+      useHoladStore.getState().connect('room-active-skip');
+      const syncHandler = socketEventHandlers['holad_syncState'];
+      expect(syncHandler).toBeDefined();
+
+      const myId = useHoladStore.getState().deviceId;
+      useHoladStore.setState({ activeDeviceId: myId });
+      const t1 = createMockTrack('t1', 'T1', 100);
+      const t2 = createMockTrack('t2', 'T2', 120);
+      usePlayerStore.setState({
+        queue: [t1, t2],
+        originalQueue: [t1, t2],
+        currentIndex: 1,
+        isPlaying: true,
+        initialPosition: 0,
+        isSessionHydrated: true,
+        hasActiveOfflinePlayback: false,
+        playbackUpdatedAt: Date.now(),
+      });
+
+      // Stale echo for t1 at 45s arrives after local skip to t2
+      syncHandler({
+        roomId: 'room-active-skip',
+        activeDeviceId: myId,
+        trackId: 't1',
+        currentIndex: 0,
+        queue: [
+          { id: 't1', title: 'T1', artist: 'A1', duration: 100 },
+          { id: 't2', title: 'T2', artist: 'A2', duration: 120 },
+        ],
+        positionMs: 45000,
+        timestamp: Date.now(),
+        isPlaying: true,
+        playbackRate: 1,
+        version: 5,
+      });
+
+      const playerState = usePlayerStore.getState();
+      expect(playerState.currentIndex).toBe(1);
+      expect(playerState.initialPosition).toBe(0);
     });
 
     it('dispatches holad:library-updated window event on holad_libraryUpdated socket event', () => {

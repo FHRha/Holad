@@ -105,10 +105,22 @@ function MainAppContent() {
   // oxlint-disable-next-line
   const { isOfflineModalOpen, setOfflineModalOpen } = useUIStore();
   const { isDemoMode, isPoolExhausted, checkDemoSession } = useDemoStore();
+  const [demoGraceExpired, setDemoGraceExpired] = useState(false);
 
   useEffect(() => {
     checkDemoSession();
   }, [checkDemoSession]);
+
+  useEffect(() => {
+    if (!isDemoMode || isAuthenticated) {
+      setDemoGraceExpired(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDemoGraceExpired(true);
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [isDemoMode, isAuthenticated]);
 
   useEffect(() => {
     initAudioDeviceManager();
@@ -456,7 +468,7 @@ function MainAppContent() {
                   </div>
                   <RightSidebar />
                 </>
-                ) : (isDemoMode ? (
+                ) : (isDemoMode && !demoGraceExpired ? (
                   <div className="flex flex-col h-full w-full items-center justify-center bg-background text-foreground">
                     <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                   </div>

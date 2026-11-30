@@ -445,8 +445,9 @@ export const useHoladStore = create<HoladState>((set, get) => {
           }
         }
 
+        const myDeviceId = get().deviceId || deviceId;
         const effectiveActive = newActive !== undefined ? newActive : currentActive;
-        const isPassive = effectiveActive !== deviceId;
+        const isPassive = effectiveActive !== myDeviceId;
 
         const serverQueue = Array.isArray(snapshot.queue) ? snapshot.queue : [];
         const mappedQueue = serverQueue.map((t: any) => ({
@@ -540,45 +541,74 @@ export const useHoladStore = create<HoladState>((set, get) => {
         } else {
           stopPassiveTicker();
 
+          const localCurrentTrack = playerStore.queue?.[playerStore.currentIndex];
+          const localTrackId = localCurrentTrack?.id ?? null;
+          const snapshotTrackId = snapshot.trackId ?? currentTrack?.id ?? null;
+          const trackMismatch = Boolean(localTrackId && snapshotTrackId && localTrackId !== snapshotTrackId);
+          const justSwitchedLocally =
+            typeof playerStore.playbackUpdatedAt === 'number' &&
+            (Date.now() - playerStore.playbackUpdatedAt) < 2000;
+          const becameActive = currentActive !== effectiveActive && effectiveActive === myDeviceId;
+          const protectActivePosition =
+            playerStore.isSessionHydrated &&
+            !becameActive &&
+            (trackMismatch || justSwitchedLocally);
+
           const trackDur = currentTrack?.duration || 0;
-          if (trackDur > 0) {
-            audioStore.setDuration(trackDur);
-          }
 
           const nowServer = Date.now() - get().clientOffset;
           const elapsedSec = snapshot.isPlaying ? ((nowServer - snapshot.timestamp) * (snapshot.playbackRate || 1)) / 1000 : 0;
           const currentPosSec = Math.max(0, (snapshot.positionMs / 1000) + elapsedSec);
           const currentPosMs = Math.round(currentPosSec * 1000);
 
-          if (trackDur > 0) {
-            audioStore.setProgress(Math.min(100, (currentPosSec / trackDur) * 100));
-          }
-
-          if (!playerStore.isSessionHydrated) {
-            usePlayerStore.setState({
-              queue: mappedQueue,
-              originalQueue: mappedQueue,
-              currentIndex: targetIndex,
-              isPlaying: false,
-              initialPosition: currentPosMs,
-              isSessionHydrated: true,
-              ...snapshotExtra,
-            });
+          if (protectActivePosition) {
+            // Protect active device from stale SSOT echo seeking the new track to the old track's position
+            if (!trackMismatch) {
+              usePlayerStore.setState({
+                queue: mappedQueue,
+                originalQueue: mappedQueue,
+                currentIndex: targetIndex,
+                isPlaying: snapshot.isPlaying,
+                isSessionHydrated: true,
+                ...snapshotExtra,
+              });
+            }
           } else {
-            usePlayerStore.setState({
-              queue: mappedQueue,
-              originalQueue: mappedQueue,
-              currentIndex: targetIndex,
-              isPlaying: snapshot.isPlaying,
-              initialPosition: currentPosMs,
-              isSessionHydrated: true,
-              ...snapshotExtra,
-            });
+            if (trackDur > 0) {
+              audioStore.setDuration(trackDur);
+              audioStore.setProgress(Math.min(100, (currentPosSec / trackDur) * 100));
+            }
+
+            if (!playerStore.isSessionHydrated) {
+              usePlayerStore.setState({
+                queue: mappedQueue,
+                originalQueue: mappedQueue,
+                currentIndex: targetIndex,
+                isPlaying: false,
+                initialPosition: currentPosMs,
+                isSessionHydrated: true,
+                ...snapshotExtra,
+              });
+            } else {
+              usePlayerStore.setState({
+                queue: mappedQueue,
+                originalQueue: mappedQueue,
+                currentIndex: targetIndex,
+                isPlaying: snapshot.isPlaying,
+                initialPosition: currentPosMs,
+                isSessionHydrated: true,
+                ...snapshotExtra,
+              });
+            }
           }
         }
 
-        // Continuous mirroring: keep local storage in sync
-        if (currentTrack) {
+        // Continuous mirroring: keep local storage in sync (skip if stale active-device track mismatch)
+        const isStaleActiveMismatch = !isPassive && playerStore.isSessionHydrated &&
+          Boolean(playerStore.queue?.[playerStore.currentIndex]?.id) &&
+          Boolean(snapshot.trackId ?? currentTrack?.id) &&
+          playerStore.queue?.[playerStore.currentIndex]?.id !== (snapshot.trackId ?? currentTrack?.id);
+        if (currentTrack && !isStaleActiveMismatch) {
           try {
             localStorage.setItem('holad_track', currentTrack.id);
             localStorage.setItem('holad_time', (snapshot.positionMs / 1000).toString());
