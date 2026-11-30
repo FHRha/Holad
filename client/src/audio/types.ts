@@ -106,6 +106,7 @@ export interface IAudioEngine {
     getActiveDeckIndex(): number;
     getActiveTrackId(): string | null;
     setDeckTrackId?(deckIndex: 0 | 1, trackId: string | null): void;
+    setCurrentTrack?(track: any): void;
     getWebAudioPipeline(): IWebAudioPipeline | undefined;
     getBufferedPercent?(knownDuration?: number): number;
     getCurrentTime(): number;

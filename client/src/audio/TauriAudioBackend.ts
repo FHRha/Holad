@@ -130,6 +130,9 @@ export class TauriAudioBackend implements IAudioEngine {
             const unlistenTime = await listen<NativeAudioState>('timeupdate', (event) => {
                 const payload = event.payload;
                 if (!payload) return;
+                if (payload.url && this.activeTrackUrl && payload.url !== this.activeTrackUrl && this.lastNativeStatus === 'loading') {
+                    return;
+                }
                 this.currentTime = payload.currentTime;
                 if (payload.duration > 0 && Math.abs(this.duration - payload.duration) > 0.5) {
                     this.duration = payload.duration;
@@ -224,7 +227,7 @@ export class TauriAudioBackend implements IAudioEngine {
                     console.log(`[TauriAudioBackend] Ignoring track-ended from previous track URL: "${payload.url}" (active: "${currentUrl}")`);
                     return;
                 }
-                if (this.duration > 3 && this.currentTime < this.duration - 2.5) {
+                if (payload?.status !== 'ended' && this.duration > 3 && this.currentTime < this.duration - 2.5) {
                     console.warn(`[TauriAudioBackend] Ignoring premature track-ended at ${this.currentTime.toFixed(1)}s / ${this.duration.toFixed(1)}s`);
                     return;
                 }
@@ -310,6 +313,9 @@ export class TauriAudioBackend implements IAudioEngine {
 
     public async playTrack(track: any, options: PlayTrackOptions = {}): Promise<void> {
         const currentToken = ++this.playToken;
+        const startPos = options.startTime || 0;
+        this.currentTime = startPos;
+        this.duration = typeof track?.duration === 'number' && track.duration > 0 ? track.duration : 0;
         this.clearProactivePreloadTimer();
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
@@ -344,7 +350,6 @@ export class TauriAudioBackend implements IAudioEngine {
         this.gaplessQueuedTrackId = null;
         this.gaplessQueuedUrl = null;
 
-        const startPos = options.startTime || 0;
         const isGapless = Boolean(this.settings.isGaplessEnabled);
         const shouldCrossfade = !isGapless && !options.immediate && (options.crossfade || this.settings.isCrossfadeEnabled) && this.isPlaying && autoplay;
         const crossfadeDur = options.transitionDuration || this.settings.crossfadeDuration || 2.0;
@@ -457,7 +462,13 @@ export class TauriAudioBackend implements IAudioEngine {
     }
 
     public pause(): void {
+        this.playToken++;
         this.isPlaying = false;
+        if (this.transitionTimeoutId) {
+            clearTimeout(this.transitionTimeoutId);
+            this.transitionTimeoutId = null;
+        }
+        this.isTransitioningActive = false;
         this.clearProactivePreloadTimer();
         this.stopVisualizer();
         console.log('[TauriAudioBackend] Pausing playback via audio_pause');
@@ -469,6 +480,11 @@ export class TauriAudioBackend implements IAudioEngine {
     public stop(): void {
         this.playToken++;
         this.isPlaying = false;
+        if (this.transitionTimeoutId) {
+            clearTimeout(this.transitionTimeoutId);
+            this.transitionTimeoutId = null;
+        }
+        this.isTransitioningActive = false;
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
         this.lastNativeStatus = 'idle';
@@ -645,10 +661,10 @@ export class TauriAudioBackend implements IAudioEngine {
         return this.duration - this.currentTime <= lookahead;
     }
 
-    private shouldQueueGaplessNow(forceBackgroundSafety: boolean): boolean {
+    private shouldQueueGaplessNow(_forceBackgroundSafety: boolean): boolean {
         if (this.settings.isGaplessEnabled) return true;
         if (!this.settings.isCrossfadeEnabled) return true;
-        if (forceBackgroundSafety && typeof document !== 'undefined' && document.hidden) return true;
+        if (typeof document !== 'undefined' && document.hidden) return true;
         return false;
     }
 
@@ -682,11 +698,11 @@ export class TauriAudioBackend implements IAudioEngine {
 
     private checkPreloadAndGapless(proactive: boolean = false): void {
         const isBackground = typeof document !== 'undefined' && document.hidden;
-        const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled || (proactive && isBackground);
+        const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled || isBackground;
         if (!allowPreload) return;
         if (this.isTransitioningActive) return;
         if (!proactive && !this.isWithinPreloadLookahead()) return;
-        if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled) return;
+        if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled && !isBackground) return;
 
         const pStore = usePlayerStore.getState();
         if (pStore.repeatMode === 'one') return;

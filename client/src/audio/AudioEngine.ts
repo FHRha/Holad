@@ -202,6 +202,13 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
         const currentToken = ++this.playToken;
         this.isPlaying = true;
         const streamUrl = track?.streamUrl || track?.src || (typeof track === 'string' ? track : '');
+        if (!streamUrl) {
+            this.isPlaying = false;
+            this.isPreparingPlayback = false;
+            this.preparingStartPosition = 0;
+            this.emit('statechange', 'paused');
+            return;
+        }
         const position = options.startTime || 0;
         this.preparingStartPosition = position;
         const activeDeck = this.getActiveDeck();
@@ -328,6 +335,13 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                 this.emit('timeupdate', position, this.deckTrackIds[this.activeIndex]);
                 this.emit('durationchange', trackDuration || activeDeck.getDuration() || 0);
             }
+        } catch (err: any) {
+            this.isPlaying = false;
+            if (err?.name === 'NotAllowedError') {
+                this.emit('statechange', 'paused');
+                this.emit('pause');
+            }
+            throw err;
         } finally {
             this.isPreparingPlayback = false;
             this.preparingStartPosition = 0;
@@ -362,7 +376,18 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
 
     public async resume(): Promise<void> {
         const activeDeck = this.getActiveDeck();
-        if (!activeDeck.element.src && this.currentTrack) {
+        const currentSrc = activeDeck.element.src || '';
+        const attrSrc = typeof activeDeck.element.getAttribute === 'function'
+            ? activeDeck.element.getAttribute('src')
+            : currentSrc;
+        const needsTrackLoad = !currentSrc || !attrSrc || currentSrc.startsWith('data:audio/wav');
+        if (needsTrackLoad && this.currentTrack) {
+            const streamUrl = this.currentTrack?.streamUrl || this.currentTrack?.src || (typeof this.currentTrack === 'string' ? this.currentTrack : '');
+            if (!streamUrl) {
+                this.isPlaying = false;
+                this.emit('statechange', 'paused');
+                return;
+            }
             await this.playTrack(this.currentTrack, {
                 startTime: this.preparingStartPosition || 0,
                 immediate: true,
@@ -374,7 +399,16 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
             this.deckTrackIds[this.activeIndex] = this.currentTrack.id;
         }
         await this.unlockPipelineWithTimeout();
-        await activeDeck.play();
+        try {
+            await activeDeck.play();
+        } catch (err: any) {
+            this.isPlaying = false;
+            if (err?.name === 'NotAllowedError') {
+                this.emit('statechange', 'paused');
+                this.emit('pause');
+            }
+            throw err;
+        }
     }
 
     public seek(positionSeconds: number): void {
@@ -446,6 +480,23 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
         await this.preloadManager.preloadTrack(trackToPreload, standbyDeck);
     }
 
+    public setCurrentTrack(track: any): void {
+        if (!track) {
+            this.currentTrack = null;
+            return;
+        }
+        const existingUrl = this.currentTrack?.id === track.id
+            ? (this.currentTrack?.streamUrl || this.currentTrack?.src)
+            : undefined;
+        const nextUrl = track.streamUrl || track.src || existingUrl;
+        this.currentTrack = nextUrl
+            ? { ...track, streamUrl: track.streamUrl || nextUrl, src: track.src || nextUrl }
+            : track;
+        if (track.id && this.deckTrackIds[this.activeIndex] !== track.id) {
+            this.deckTrackIds[this.activeIndex] = track.id;
+        }
+    }
+
     public getCurrentTrack(): any {
         return this.currentTrack;
     }
@@ -500,7 +551,7 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
     public setDeckTrackId(deckIndex: 0 | 1, trackId: string | null): void {
         this.deckTrackIds[deckIndex] = trackId;
         if (trackId && (!this.currentTrack || this.currentTrack.id !== trackId)) {
-            this.currentTrack = { ...(this.currentTrack || {}), id: trackId };
+            this.currentTrack = { id: trackId };
         }
     }
 
