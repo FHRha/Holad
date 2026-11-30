@@ -23,6 +23,7 @@ class MainActivity : TauriActivity() {
   private external fun initNdkContext(context: Context)
   private var permissionsRequested = false
   private var webViewConfigured = false
+  private var appWebView: WebView? = null
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var safeAreaTopDp = 0f
@@ -70,9 +71,15 @@ class MainActivity : TauriActivity() {
     checkRuntimePermissions()
   }
 
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    appWebView = webView
+  }
+
   override fun onResume() {
     super.onResume()
     MediaService.setAppInForeground(true)
+    getWebView()?.resumeTimers()
     configureWebViewAudioSettings()
     refreshAndInjectSafeAreaInsets()
     if (!permissionsRequested) {
@@ -88,10 +95,15 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun getWebView(): WebView? {
+    appWebView?.let { return it }
+    val decor = window?.decorView as? ViewGroup ?: return null
+    return findWebView(decor)?.also { appWebView = it }
+  }
+
   private fun configureWebViewAudioSettings() {
     if (webViewConfigured) return
-    val decor = window?.decorView as? ViewGroup ?: return
-    val wv = findWebView(decor) ?: return
+    val wv = getWebView() ?: return
     wv.post {
       try {
         wv.settings.mediaPlaybackRequiresUserGesture = false
@@ -106,6 +118,14 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     super.onPause()
     MediaService.setAppInForeground(false)
+    if (MediaService.isPlaybackActive) {
+      // WryActivity.onPause() calls mWebView.onPause(); keep JS execution and timers active
+      // during background playback so "track-ended" and media notification actions can switch tracks.
+      getWebView()?.let { wv ->
+        wv.onResume()
+        wv.resumeTimers()
+      }
+    }
   }
 
   override fun onDestroy() {
@@ -189,15 +209,12 @@ class MainActivity : TauriActivity() {
       plugin.evaluateJs(js)
       return
     }
-    val decorView = window?.decorView
-    if (decorView is ViewGroup) {
-      val wv = findWebView(decorView) ?: return
-      wv.post {
-        try {
-          wv.evaluateJavascript(js, null)
-        } catch (e: Exception) {
-          android.util.Log.e("MainActivity", "Failed to evaluate JS in WebView", e)
-        }
+    val wv = getWebView() ?: return
+    wv.post {
+      try {
+        wv.evaluateJavascript(js, null)
+      } catch (e: Exception) {
+        android.util.Log.e("MainActivity", "Failed to evaluate JS in WebView", e)
       }
     }
   }

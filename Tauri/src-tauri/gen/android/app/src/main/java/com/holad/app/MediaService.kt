@@ -52,6 +52,10 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var isPlaybackActive: Boolean = false
+            private set
+
         var isAppInForeground: Boolean = true
             private set
 
@@ -107,6 +111,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     private val binder = LocalBinder()
     private var mediaSession: MediaSessionCompat? = null
     private var audioManager: AudioManager? = null
+    private var notificationManager: NotificationManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var currentTitle: String = ""
@@ -159,6 +164,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         instance = this
         isRunning = true
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "holad:MediaServiceWakeLock")?.apply {
             setReferenceCounted(false)
@@ -190,6 +196,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         mediaSession = null
         instance = null
         isRunning = false
+        isPlaybackActive = false
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -378,21 +385,27 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         val intentDuration = intent?.getLongExtra("extra_duration", -1L) ?: -1L
         val intentArtwork = intent?.getStringExtra("extra_artwork")
 
-        if (!intentTitle.isNullOrEmpty()) {
+        var metadataUpdated = false
+        if (!intentTitle.isNullOrEmpty() && intentTitle != currentTitle) {
             currentTitle = intentTitle
+            metadataUpdated = true
         }
-        if (!intentArtist.isNullOrEmpty()) {
+        if (!intentArtist.isNullOrEmpty() && intentArtist != currentArtist) {
             currentArtist = intentArtist
+            metadataUpdated = true
         }
-        if (!intentAlbum.isNullOrEmpty()) {
+        if (!intentAlbum.isNullOrEmpty() && intentAlbum != currentAlbum) {
             currentAlbum = intentAlbum
+            metadataUpdated = true
         }
-        if (intentDuration >= 0L) {
+        if (intentDuration >= 0L && intentDuration != currentDurationMs) {
             currentDurationMs = intentDuration
+            metadataUpdated = true
         }
         if (!intentArtwork.isNullOrEmpty() && intentArtwork != currentArtworkUrl) {
             currentArtworkUrl = intentArtwork
             currentArtworkBitmap = null
+            metadataUpdated = true
             ArtworkLoader.loadBitmap(intentArtwork) { bitmap ->
                 currentArtworkBitmap = bitmap
                 applyMetadataToSession()
@@ -400,13 +413,18 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             }
         }
 
-        applyMetadataToSession()
+        if (metadataUpdated) {
+            applyMetadataToSession()
+        }
 
-        // Always satisfy the Foreground Service contract immediately when started
-        startForegroundInternal()
-        if (isAppInForeground) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            isForegroundService = false
+        // Satisfy Foreground Service contract only when not already foreground
+        if (!isForegroundService) {
+            startForegroundInternal()
+            if (isAppInForeground && intent?.action != ACTION_STOP) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                isForegroundService = false
+                syncPlaybackActiveFlag()
+            }
         }
 
         intent?.action?.let { action ->
@@ -532,15 +550,19 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
     }
 
+    private fun syncPlaybackActiveFlag() {
+        isPlaybackActive = isPlayingState || isForegroundService
+    }
+
     fun handleForegroundStateChange(inForeground: Boolean) {
         if (inForeground) {
             Log.i("MediaService", "handleForegroundStateChange(true): app is in foreground, removing notification from shade")
             if (isForegroundService) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 isForegroundService = false
+                syncPlaybackActiveFlag()
             } else {
-                val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                notificationManager.cancel(NOTIFICATION_ID)
+                notificationManager?.cancel(NOTIFICATION_ID)
             }
         } else {
             Log.i("MediaService", "handleForegroundStateChange(false): app moved to background, isPlayingState=$isPlayingState")
@@ -585,6 +607,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     fun handleStop() {
         Log.i("MediaService", "handleStop invoked")
         isPlayingState = false
+        syncPlaybackActiveFlag()
         releaseWakeLock()
         releaseWifiLock()
         val listener = actionListener ?: MediaSessionPlugin.instance
@@ -607,6 +630,14 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         durationMs: Long,
         artworkUrl: String?
     ) {
+        if (title == currentTitle &&
+            artist == currentArtist &&
+            album == currentAlbum &&
+            durationMs == currentDurationMs &&
+            artworkUrl == currentArtworkUrl
+        ) {
+            return
+        }
         Log.i("MediaService", "updateMetadata: title='$title', artist='$artist', duration=${durationMs}ms")
         currentTitle = title
         currentArtist = artist
@@ -685,6 +716,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
         val wasPlaying = isPlayingState
         isPlayingState = effectiveIsPlaying
+        syncPlaybackActiveFlag()
         isStreamingState = isStreaming
         currentPositionMs = positionMs
         playbackSpeed = if (effectiveIsPlaying) {
@@ -738,6 +770,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             if (wasPlaying || isForegroundService) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 isForegroundService = false
+                syncPlaybackActiveFlag()
                 if (!isAppInForeground) {
                     refreshNotification()
                 }
@@ -781,7 +814,6 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     private fun buildNotification(): Notification {
-        createNotificationChannel()
         val sessionToken = mediaSession?.sessionToken
 
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
@@ -855,11 +887,11 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isForegroundService = true
+            syncPlaybackActiveFlag()
             Log.i("MediaService", "startForegroundInternal succeeded! (isForegroundService=true)")
         } catch (e: Exception) {
             Log.e("MediaService", "startForeground failed, falling back to notify()", e)
-            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(NOTIFICATION_ID, notification)
+            notificationManager?.notify(NOTIFICATION_ID, notification)
         }
     }
 
@@ -867,9 +899,9 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         if (isForegroundService) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             isForegroundService = false
+            syncPlaybackActiveFlag()
         } else {
-            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.cancel(NOTIFICATION_ID)
+            notificationManager?.cancel(NOTIFICATION_ID)
         }
         stopSelf()
     }
@@ -879,7 +911,6 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             return
         }
         val notification = buildNotification()
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(NOTIFICATION_ID, notification)
+        notificationManager?.notify(NOTIFICATION_ID, notification)
     }
 }

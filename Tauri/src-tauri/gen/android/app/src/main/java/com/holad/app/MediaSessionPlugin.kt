@@ -37,6 +37,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 @InvokeArg
 class MediaMetadataArgs {
@@ -90,11 +93,14 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
     // Audio device & Bluetooth tracking
     private var audioManager: AudioManager? = null
     private var bluetoothAdapter: BluetoothAdapter? = null
+    @Volatile
     private var a2dpProfile: BluetoothA2dp? = null
+    @Volatile
     private var headsetProfile: BluetoothHeadset? = null
     private var profileListener: BluetoothProfile.ServiceListener? = null
     private var deviceChangeReceiver: BroadcastReceiver? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private val deviceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var wasHeadphones: Boolean = false
@@ -264,10 +270,13 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
         registerDeviceChangeReceiver()
         registerAudioDeviceCallback()
 
-        val initialDevice = getOutputDeviceJs()
-        wasHeadphones = initialDevice.optBoolean("isHeadphones", false)
-        MediaService.isHeadphonesActive = wasHeadphones
-        Log.i(TAG, "Audio device tracking initialized. Initial isHeadphones=$wasHeadphones")
+        runOnDeviceExecutor {
+            val initialDevice = getOutputDeviceJs()
+            val isHeadphones = initialDevice.optBoolean("isHeadphones", false)
+            wasHeadphones = isHeadphones
+            MediaService.isHeadphonesActive = isHeadphones
+            Log.i(TAG, "Audio device tracking initialized. Initial isHeadphones=$isHeadphones")
+        }
     }
 
     private fun initBluetooth() {
@@ -396,15 +405,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
                 Log.d(TAG, "onAudioDevicesRemoved")
-                val current = getOutputDeviceJs()
-                val isNowHeadphones = current.optBoolean("isHeadphones", false)
-                if (wasHeadphones && !isNowHeadphones) {
-                    Log.i(TAG, "Audio devices removed and output switched to speaker -> emergency pause")
-                    triggerEmergencyPause("audio_devices_removed")
-                }
-                wasHeadphones = isNowHeadphones
-                MediaService.isHeadphonesActive = isNowHeadphones
-                emitOutputDeviceChanged(current)
+                handleDeviceStateChange("audio_devices_removed")
             }
         }
         audioDeviceCallback = callback
@@ -428,20 +429,34 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
             a2dpProfile = null
             headsetProfile = null
         }
+        deviceExecutor.shutdownNow()
     }
 
-    @Synchronized
-    private fun handleDeviceStateChange(triggerReason: String) {
-        val currentDevice = getOutputDeviceJs()
-        val isNowHeadphones = currentDevice.optBoolean("isHeadphones", false)
-
-        if (wasHeadphones && !isNowHeadphones) {
-            Log.i(TAG, "Device state transition from headphones to speaker [reason: $triggerReason] -> emergency pause")
-            triggerEmergencyPause(triggerReason)
+    private fun runOnDeviceExecutor(task: () -> Unit) {
+        if (deviceExecutor.isShutdown) return
+        try {
+            deviceExecutor.execute(task)
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "deviceExecutor rejected task (shutting down)", e)
         }
-        wasHeadphones = isNowHeadphones
-        MediaService.isHeadphonesActive = isNowHeadphones
-        emitOutputDeviceChanged(currentDevice)
+    }
+
+    private fun handleDeviceStateChange(triggerReason: String) {
+        runOnDeviceExecutor {
+            val currentDevice = getOutputDeviceJs()
+            val isNowHeadphones = currentDevice.optBoolean("isHeadphones", false)
+            val prevHeadphones = wasHeadphones
+            wasHeadphones = isNowHeadphones
+            MediaService.isHeadphonesActive = isNowHeadphones
+
+            mainHandler.post {
+                if (prevHeadphones && !isNowHeadphones) {
+                    Log.i(TAG, "Device state transition from headphones to speaker [reason: $triggerReason] -> emergency pause")
+                    triggerEmergencyPause(triggerReason)
+                }
+                emitOutputDeviceChanged(currentDevice)
+            }
+        }
     }
 
     private fun emitOutputDeviceChanged(device: JSObject) {
@@ -455,21 +470,25 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     private fun notifyHeadphonesConnected(reason: String) {
         Log.i(TAG, "Headphones connected, reason: $reason")
-        val currentDevice = getOutputDeviceJs()
-        val data = JSObject().apply {
-            put("reason", reason)
-            put("device", currentDevice)
+        runOnDeviceExecutor {
+            val currentDevice = getOutputDeviceJs()
+            mainHandler.post {
+                val data = JSObject().apply {
+                    put("reason", reason)
+                    put("device", currentDevice)
+                }
+                try {
+                    trigger("headphonesConnected", data)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to trigger headphonesConnected", e)
+                }
+                val detail = JSONObject().apply {
+                    put("reason", reason)
+                    put("device", JSONObject(currentDevice.toString()))
+                }
+                dispatchCustomEvent("holad:headphonesconnected", detail.toString())
+            }
         }
-        try {
-            trigger("headphonesConnected", data)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to trigger headphonesConnected", e)
-        }
-        val detail = JSONObject().apply {
-            put("reason", reason)
-            put("device", JSONObject(currentDevice.toString()))
-        }
-        dispatchCustomEvent("holad:headphonesconnected", detail.toString())
     }
 
     private fun triggerEmergencyPause(reason: String) {
@@ -811,7 +830,13 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     @Command
     fun getOutputDevice(invoke: Invoke) {
-        invoke.resolve(getOutputDeviceJs())
+        if (deviceExecutor.isShutdown) {
+            invoke.resolve(getOutputDeviceJs())
+            return
+        }
+        runOnDeviceExecutor {
+            invoke.resolve(getOutputDeviceJs())
+        }
     }
 
     @Command
