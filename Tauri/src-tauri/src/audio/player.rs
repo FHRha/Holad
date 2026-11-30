@@ -69,6 +69,7 @@ pub(crate) struct PlaybackMetadata {
     pub(crate) buffered_percent: f32,
     pub(crate) generation: u64,
     pub(crate) is_crossfading: bool,
+    pub(crate) pause_requested: bool,
 }
 
 struct ActiveTrackSource {
@@ -205,6 +206,7 @@ pub struct AudioPlayer {
     sink: Mutex<Option<MixerDeviceSink>>,
     sink_invalidated: Arc<AtomicBool>,
     player: Mutex<Option<Arc<Player>>>,
+    load_lock: Mutex<()>,
     pub(crate) meta: Arc<Mutex<PlaybackMetadata>>,
     active_source: Mutex<Option<ActiveTrackSource>>,
     active_crossfade: Mutex<Option<ActiveCrossfade>>,
@@ -231,6 +233,7 @@ impl AudioPlayer {
             sink: Mutex::new(None),
             sink_invalidated: Arc::new(AtomicBool::new(false)),
             player: Mutex::new(None),
+            load_lock: Mutex::new(()),
             meta: Arc::new(Mutex::new(PlaybackMetadata {
                 url: String::new(),
                 duration: 0.0,
@@ -244,6 +247,7 @@ impl AudioPlayer {
                 buffered_percent: 0.0,
                 generation: 0,
                 is_crossfading: false,
+                pause_requested: false,
             })),
             active_source: Mutex::new(None),
             active_crossfade: Mutex::new(None),
@@ -449,11 +453,27 @@ impl AudioPlayer {
         autoplay: bool,
         position_secs: Option<f64>,
     ) -> Result<AudioState, String> {
-        self.ensure_device_sink()?;
+        let initial_pos = position_secs.unwrap_or(0.0).max(0.0);
+
+        // Immediately bump generation, stop outgoing audio, and mark Loading before waiting on load_lock
+        // so any concurrent in-flight load sees the newer generation and aborts without playing.
+        let current_gen = {
+            let mut meta = self.meta.lock().unwrap();
+            meta.generation = meta.generation.wrapping_add(1);
+            meta.is_crossfading = false;
+            meta.url = path_or_url.to_string();
+            meta.duration = 0.0;
+            meta.status = PlaybackStatus::Loading;
+            meta.buffered_percent = 0.0;
+            meta.position_secs = initial_pos;
+            meta.start_offset_secs = initial_pos;
+            meta.track_base_pos_secs = 0.0;
+            meta.pause_requested = !autoplay;
+            meta.generation
+        };
+
         self.cancel_queued_tracks();
         self.cancel_active_crossfade();
-
-        // Stop existing player & cancel previous HTTP stream
         {
             let mut player_guard = self.player.lock().unwrap();
             if let Some(old_player) = player_guard.take() {
@@ -467,20 +487,15 @@ impl AudioPlayer {
             }
         }
 
-        let initial_pos = position_secs.unwrap_or(0.0).max(0.0);
+        let _load_guard = self.load_lock.lock().unwrap();
 
-        let current_gen = {
-            let mut meta = self.meta.lock().unwrap();
-            meta.generation = meta.generation.wrapping_add(1);
-            meta.is_crossfading = false;
-            meta.url = path_or_url.to_string();
-            meta.status = PlaybackStatus::Loading;
-            meta.buffered_percent = 0.0;
-            meta.position_secs = initial_pos;
-            meta.start_offset_secs = initial_pos;
-            meta.track_base_pos_secs = 0.0;
-            meta.generation
-        };
+        if self.meta.lock().unwrap().generation != current_gen {
+            return Ok(self.get_state());
+        }
+
+        self.ensure_device_sink()?;
+        self.cancel_queued_tracks();
+        self.cancel_active_crossfade();
 
         let (input, duration_secs, cancel) =
             self.acquire_media_input(path_or_url, current_gen, Arc::clone(&self.meta))?;
@@ -506,32 +521,50 @@ impl AudioPlayer {
             Player::connect_new(mixer_sink.mixer())
         };
 
-        if !autoplay {
-            new_player.pause();
-        }
+        new_player.pause();
         new_player.set_volume(current_volume);
         new_player.set_speed(playback_rate);
 
         self.decode_and_append(&new_player, decode_handle, initial_pos, None)?;
 
-        if self.meta.lock().unwrap().generation != current_gen {
-            new_player.stop();
+        let new_player_arc = Arc::new(new_player);
+        let mut aborted = false;
+        {
+            let mut player_guard = self.player.lock().unwrap();
+            let mut meta = self.meta.lock().unwrap();
+            if meta.generation != current_gen {
+                aborted = true;
+            } else {
+                let should_play = autoplay && !meta.pause_requested;
+                if should_play {
+                    new_player_arc.play();
+                } else {
+                    new_player_arc.pause();
+                }
+                if let Some(old_player) = player_guard.take() {
+                    old_player.stop();
+                }
+                *player_guard = Some(Arc::clone(&new_player_arc));
+                meta.url = path_or_url.to_string();
+                meta.duration = duration_secs;
+                meta.status = if should_play {
+                    PlaybackStatus::Playing
+                } else {
+                    PlaybackStatus::Paused
+                };
+                meta.position_secs = initial_pos;
+                meta.start_offset_secs = initial_pos;
+                meta.track_base_pos_secs = 0.0;
+                meta.pause_requested = false;
+            }
+        }
+
+        if aborted {
+            new_player_arc.stop();
             cancel.store(true, Ordering::Release);
             input.cancel();
             return Ok(self.get_state());
         }
-
-        if !autoplay {
-            new_player.pause();
-        } else {
-            new_player.play();
-        }
-
-        let status = if autoplay {
-            PlaybackStatus::Playing
-        } else {
-            PlaybackStatus::Paused
-        };
 
         {
             let mut active = self.active_source.lock().unwrap();
@@ -541,23 +574,6 @@ impl AudioPlayer {
                 duration: duration_secs,
                 cancel,
             });
-        }
-
-        {
-            let mut player_guard = self.player.lock().unwrap();
-            *player_guard = Some(Arc::new(new_player));
-        }
-
-        {
-            let mut meta = self.meta.lock().unwrap();
-            if meta.generation == current_gen {
-                meta.url = path_or_url.to_string();
-                meta.duration = duration_secs;
-                meta.status = status;
-                meta.position_secs = initial_pos;
-                meta.start_offset_secs = initial_pos;
-                meta.track_base_pos_secs = 0.0;
-            }
         }
 
         Ok(self.get_state())
@@ -586,6 +602,7 @@ impl AudioPlayer {
             buffered_percent: 0.0,
             generation: 1,
             is_crossfading: false,
+            pause_requested: false,
         }));
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -630,6 +647,7 @@ impl AudioPlayer {
             buffered_percent: 0.0,
             generation: 1,
             is_crossfading: false,
+            pause_requested: false,
         }));
 
         let (input, duration, cancel) = self.acquire_media_input(path_or_url, 1, dummy_meta)?;
@@ -684,11 +702,14 @@ impl AudioPlayer {
             return self.load_source(path_or_url, true, None);
         }
 
+        let _load_guard = self.load_lock.lock().unwrap();
+
         let current_gen = {
             let mut meta = self.meta.lock().unwrap();
             meta.generation = meta.generation.wrapping_add(1);
             meta.is_crossfading = true;
             meta.buffered_percent = 0.0;
+            meta.pause_requested = false;
             meta.generation
         };
 
@@ -743,6 +764,7 @@ impl AudioPlayer {
             Player::connect_new(mixer_sink.mixer())
         };
 
+        new_player.pause();
         new_player.set_volume(0.0);
         new_player.set_speed(playback_rate);
         if let Err(e) = self.decode_and_append(&new_player, decode_handle, 0.0, None) {
@@ -751,23 +773,45 @@ impl AudioPlayer {
             return Err(e);
         }
 
-        if self.meta.lock().unwrap().generation != current_gen {
-            new_player.stop();
+        let new_player_arc = Arc::new(new_player);
+        let mut aborted = false;
+        let mut paused_during_load = false;
+
+        let old_player_opt = {
+            let mut player_guard = self.player.lock().unwrap();
+            let mut meta = self.meta.lock().unwrap();
+            if meta.generation != current_gen {
+                aborted = true;
+                None
+            } else {
+                paused_during_load = meta.pause_requested;
+                let old = player_guard.take();
+                *player_guard = Some(Arc::clone(&new_player_arc));
+                meta.url = path_or_url.to_string();
+                meta.duration = duration_secs_total;
+                meta.position_secs = 0.0;
+                meta.start_offset_secs = 0.0;
+                meta.track_base_pos_secs = 0.0;
+                meta.pause_requested = false;
+                if paused_during_load {
+                    new_player_arc.set_volume(current_volume);
+                    new_player_arc.pause();
+                    meta.status = PlaybackStatus::Paused;
+                    meta.is_crossfading = false;
+                } else {
+                    new_player_arc.play();
+                    meta.status = PlaybackStatus::Playing;
+                }
+                old
+            }
+        };
+
+        if aborted {
+            new_player_arc.stop();
             cancel.store(true, Ordering::Release);
             input.cancel();
             return Ok(self.get_state());
         }
-
-        new_player.play();
-
-        let new_player_arc = Arc::new(new_player);
-
-        let old_player_opt = {
-            let mut player_guard = self.player.lock().unwrap();
-            let old = player_guard.take();
-            *player_guard = Some(Arc::clone(&new_player_arc));
-            old
-        };
 
         let old_source_opt = {
             let mut active = self.active_source.lock().unwrap();
@@ -781,14 +825,14 @@ impl AudioPlayer {
             old
         };
 
-        {
-            let mut meta = self.meta.lock().unwrap();
-            meta.url = path_or_url.to_string();
-            meta.duration = duration_secs_total;
-            meta.status = PlaybackStatus::Playing;
-            meta.position_secs = 0.0;
-            meta.start_offset_secs = 0.0;
-            meta.track_base_pos_secs = 0.0;
+        if paused_during_load {
+            if let Some(old) = old_player_opt {
+                old.stop();
+            }
+            if let Some(old_src) = old_source_opt {
+                Self::cancel_source_if_incomplete(&old_src);
+            }
+            return Ok(self.get_state());
         }
 
         let cf_cancel = Arc::new(AtomicBool::new(false));
@@ -867,13 +911,20 @@ impl AudioPlayer {
 
     pub fn play(&self) -> Result<AudioState, String> {
         let player_guard = self.player.lock().unwrap();
+        let mut meta = self.meta.lock().unwrap();
         if let Some(ref player) = *player_guard {
             if player.empty() {
                 return Err("No audio loaded".to_string());
             }
+            meta.pause_requested = false;
             player.play();
-            let mut meta = self.meta.lock().unwrap();
             meta.status = PlaybackStatus::Playing;
+            drop(meta);
+            drop(player_guard);
+            Ok(self.get_state())
+        } else if !meta.url.is_empty() && meta.status != PlaybackStatus::Idle {
+            meta.pause_requested = false;
+            meta.status = PlaybackStatus::Loading;
             drop(meta);
             drop(player_guard);
             Ok(self.get_state())
@@ -883,11 +934,21 @@ impl AudioPlayer {
     }
 
     pub fn pause(&self) -> Result<AudioState, String> {
+        {
+            let active_cf = self.active_crossfade.lock().unwrap();
+            if let Some(ref cf) = *active_cf {
+                cf.cancel.store(true, Ordering::Release);
+                if let Some(ref old_player) = cf.outgoing_player {
+                    old_player.pause();
+                }
+            }
+        }
+
         let player_guard = self.player.lock().unwrap();
+        let mut meta = self.meta.lock().unwrap();
         if let Some(ref player) = *player_guard {
             let pos = player.get_pos().as_secs_f64();
             player.pause();
-            let mut meta = self.meta.lock().unwrap();
             if pos > 0.0 {
                 let total = (meta.start_offset_secs + pos - meta.track_base_pos_secs).max(0.0);
                 meta.position_secs = if meta.duration > 0.0 {
@@ -896,7 +957,19 @@ impl AudioPlayer {
                     total
                 };
             }
+            meta.pause_requested = true;
             meta.status = PlaybackStatus::Paused;
+            meta.is_crossfading = false;
+            drop(meta);
+            drop(player_guard);
+            Ok(self.get_state())
+        } else if meta.status == PlaybackStatus::Loading
+            || meta.is_crossfading
+            || !meta.url.is_empty()
+        {
+            meta.pause_requested = true;
+            meta.status = PlaybackStatus::Paused;
+            meta.is_crossfading = false;
             drop(meta);
             drop(player_guard);
             Ok(self.get_state())
@@ -932,6 +1005,7 @@ impl AudioPlayer {
             meta.track_base_pos_secs = 0.0;
             meta.buffered_percent = 0.0;
             meta.is_crossfading = false;
+            meta.pause_requested = false;
         }
 
         Ok(self.get_state())
@@ -976,6 +1050,8 @@ impl AudioPlayer {
         self.ensure_device_sink()?;
         self.cancel_active_crossfade();
 
+        let seek_gen = self.meta.lock().unwrap().generation;
+
         let clone_opt = {
             let active = self.active_source.lock().unwrap();
             active
@@ -987,9 +1063,13 @@ impl AudioPlayer {
         let (decode_handle, duration_secs) = if let Some((h, dur)) = clone_opt {
             (h, dur)
         } else {
-            let cur_gen = self.meta.lock().unwrap().generation;
             let (input, dur, cancel) =
-                self.acquire_media_input(url, cur_gen, Arc::clone(&self.meta))?;
+                self.acquire_media_input(url, seek_gen, Arc::clone(&self.meta))?;
+            if self.meta.lock().unwrap().generation != seek_gen {
+                cancel.store(true, Ordering::Release);
+                input.cancel();
+                return Ok(());
+            }
             let h = input
                 .clone_handle()
                 .map_err(|e| format!("Failed to clone handle on seek: {}", e))?;
@@ -1003,13 +1083,12 @@ impl AudioPlayer {
             (h, dur)
         };
 
-        let (current_volume, playback_rate, was_playing) = {
+        let (current_volume, playback_rate) = {
             let meta = self.meta.lock().unwrap();
-            (
-                meta.volume,
-                meta.playback_rate,
-                meta.status == PlaybackStatus::Playing,
-            )
+            if meta.generation != seek_gen {
+                return Ok(());
+            }
+            (meta.volume, meta.playback_rate)
         };
 
         let new_player = {
@@ -1018,35 +1097,43 @@ impl AudioPlayer {
             Player::connect_new(mixer_sink.mixer())
         };
 
+        new_player.pause();
         new_player.set_volume(current_volume);
         new_player.set_speed(playback_rate);
         self.decode_and_append(&new_player, decode_handle, pos, None)?;
 
-        if !was_playing {
-            new_player.pause();
-        } else {
-            new_player.play();
-        }
-
+        let new_player_arc = Arc::new(new_player);
+        let mut aborted = false;
         {
             let mut player_guard = self.player.lock().unwrap();
-            if let Some(old) = player_guard.take() {
-                old.stop();
+            let mut meta = self.meta.lock().unwrap();
+            if meta.generation != seek_gen {
+                aborted = true;
+            } else {
+                let should_play = meta.status == PlaybackStatus::Playing && !meta.pause_requested;
+                if !should_play {
+                    new_player_arc.pause();
+                } else {
+                    new_player_arc.play();
+                }
+                if let Some(old) = player_guard.take() {
+                    old.stop();
+                }
+                *player_guard = Some(Arc::clone(&new_player_arc));
+                meta.position_secs = pos;
+                meta.start_offset_secs = pos;
+                meta.track_base_pos_secs = 0.0;
+                meta.duration = duration_secs;
+                meta.status = if should_play {
+                    PlaybackStatus::Playing
+                } else {
+                    PlaybackStatus::Paused
+                };
             }
-            *player_guard = Some(Arc::new(new_player));
         }
 
-        {
-            let mut meta = self.meta.lock().unwrap();
-            meta.position_secs = pos;
-            meta.start_offset_secs = pos;
-            meta.track_base_pos_secs = 0.0;
-            meta.duration = duration_secs;
-            meta.status = if was_playing {
-                PlaybackStatus::Playing
-            } else {
-                PlaybackStatus::Paused
-            };
+        if aborted {
+            new_player_arc.stop();
         }
 
         Ok(())
@@ -1325,16 +1412,18 @@ impl AudioPlayer {
 
         let status = if meta.status == PlaybackStatus::Paused {
             PlaybackStatus::Paused
-        } else if meta.status == PlaybackStatus::Loading {
-            PlaybackStatus::Loading
         } else if let Some(ref player) = *player_guard {
             if player.empty() && !meta.url.is_empty() && !meta.is_crossfading {
                 PlaybackStatus::Ended
+            } else if meta.status == PlaybackStatus::Loading {
+                PlaybackStatus::Loading
             } else if player.is_paused() {
                 PlaybackStatus::Paused
             } else {
                 PlaybackStatus::Playing
             }
+        } else if meta.status == PlaybackStatus::Loading {
+            PlaybackStatus::Loading
         } else {
             meta.status
         };
@@ -1378,6 +1467,17 @@ impl AudioPlayer {
                     && meta.status == PlaybackStatus::Playing
                 {
                     (true, meta.url.clone())
+                } else if player.empty()
+                    && !meta.url.is_empty()
+                    && !meta.is_crossfading
+                    && (meta.status == PlaybackStatus::Playing
+                        || meta.status == PlaybackStatus::Loading)
+                {
+                    meta.status = PlaybackStatus::Ended;
+                    if meta.duration > 0.0 {
+                        meta.position_secs = meta.duration;
+                    }
+                    (false, String::new())
                 } else {
                     if meta.status != PlaybackStatus::Paused
                         && meta.status != PlaybackStatus::Loading
@@ -1546,5 +1646,21 @@ mod tests {
         let player = AudioPlayer::new();
         let devices = player.list_output_devices();
         assert!(devices.is_ok());
+    }
+
+    #[test]
+    fn test_pause_during_loading_sets_pause_requested_and_returns_paused() {
+        let player = AudioPlayer::new();
+        {
+            let mut meta = player.meta.lock().unwrap();
+            meta.url = "https://example.com/loading.mp3".to_string();
+            meta.status = PlaybackStatus::Loading;
+            meta.generation = 1;
+            meta.pause_requested = false;
+        }
+        let state = player.pause().unwrap();
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        assert!(!state.is_playing);
+        assert!(player.meta.lock().unwrap().pause_requested);
     }
 }

@@ -348,17 +348,13 @@ impl Seek for ProgressiveMediaStream {
             SeekFrom::End(offset) => {
                 if let Some(total) = buf.total_len {
                     total as i64 + offset
-                } else {
-                    while !buf.finished && !self.shared.cancel.load(Ordering::Acquire) {
-                        buf = self.shared.condvar.wait(buf).unwrap();
-                    }
-                    if self.shared.cancel.load(Ordering::Acquire) && !buf.finished {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Interrupted,
-                            "Stream cancelled during SeekFrom::End",
-                        ));
-                    }
+                } else if buf.finished {
                     buf.data.len() as i64 + offset
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "SeekFrom::End is unsupported when stream length is unknown",
+                    ));
                 }
             }
         };
@@ -1057,6 +1053,20 @@ mod tests {
         let mut out = [0u8; 2];
         assert_eq!(s.read(&mut out).unwrap(), 2);
         assert_eq!(out, [7, 8]);
+    }
+
+    #[test]
+    fn test_progressive_stream_seek_end_returns_unsupported_when_length_unknown() {
+        let mut stream = ProgressiveMediaStream::from_bytes_for_test(vec![1, 2, 3, 4], None, false);
+        let err = stream.seek(SeekFrom::End(-2)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+
+        // Once finished, SeekFrom::End succeeds using buffered data length
+        {
+            let mut buf = stream.shared.buf.lock().unwrap();
+            buf.finished = true;
+        }
+        assert_eq!(stream.seek(SeekFrom::End(-2)).unwrap(), 2);
     }
 
     #[test]

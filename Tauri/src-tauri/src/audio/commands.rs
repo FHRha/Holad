@@ -76,6 +76,9 @@ impl AudioService {
                         } else if state.generation != last_generation {
                             last_generation = state.generation;
                             last_status = state.status;
+                            if state.status == PlaybackStatus::Ended {
+                                let _ = app.emit("track-ended", state.clone());
+                            }
                             emit_state(&app, &state);
                         } else if state.status != last_status {
                             if state.status == PlaybackStatus::Ended {
@@ -166,21 +169,27 @@ pub async fn audio_play(
 }
 
 #[tauri::command]
-pub fn audio_pause(
+pub async fn audio_pause(
     app: AppHandle,
     service: State<'_, AudioService>,
 ) -> Result<AudioState, String> {
-    let state = service.player.pause()?;
+    let player = Arc::clone(&service.player);
+    let state = tauri::async_runtime::spawn_blocking(move || player.pause())
+        .await
+        .map_err(|e| format!("Audio pause task failed: {}", e))??;
     emit_state(&app, &state);
     Ok(state)
 }
 
 #[tauri::command]
-pub fn audio_stop(
+pub async fn audio_stop(
     app: AppHandle,
     service: State<'_, AudioService>,
 ) -> Result<AudioState, String> {
-    let state = service.player.stop()?;
+    let player = Arc::clone(&service.player);
+    let state = tauri::async_runtime::spawn_blocking(move || player.stop())
+        .await
+        .map_err(|e| format!("Audio stop task failed: {}", e))??;
     emit_state(&app, &state);
     Ok(state)
 }
@@ -201,13 +210,19 @@ pub async fn audio_seek(
 }
 
 #[tauri::command]
-pub fn audio_set_volume(
+pub async fn audio_set_volume(
     app: AppHandle,
     service: State<'_, AudioService>,
     volume: f32,
 ) -> Result<AudioState, String> {
-    let prev_status = service.player.get_state().status;
-    let state = service.player.set_volume(volume)?;
+    let player = Arc::clone(&service.player);
+    let (prev_status, state) = tauri::async_runtime::spawn_blocking(move || {
+        let prev = player.get_state().status;
+        let st = player.set_volume(volume)?;
+        Ok::<_, String>((prev, st))
+    })
+    .await
+    .map_err(|e| format!("Audio set_volume task failed: {}", e))??;
     if state.status != prev_status {
         emit_state(&app, &state);
     }
@@ -215,13 +230,19 @@ pub fn audio_set_volume(
 }
 
 #[tauri::command]
-pub fn audio_set_playback_rate(
+pub async fn audio_set_playback_rate(
     app: AppHandle,
     service: State<'_, AudioService>,
     rate: f32,
 ) -> Result<AudioState, String> {
-    let prev_status = service.player.get_state().status;
-    let state = service.player.set_playback_rate(rate)?;
+    let player = Arc::clone(&service.player);
+    let (prev_status, state) = tauri::async_runtime::spawn_blocking(move || {
+        let prev = player.get_state().status;
+        let st = player.set_playback_rate(rate)?;
+        Ok::<_, String>((prev, st))
+    })
+    .await
+    .map_err(|e| format!("Audio set_playback_rate task failed: {}", e))??;
     if state.status != prev_status {
         emit_state(&app, &state);
     }
@@ -229,13 +250,19 @@ pub fn audio_set_playback_rate(
 }
 
 #[tauri::command]
-pub fn audio_set_loop(
+pub async fn audio_set_loop(
     app: AppHandle,
     service: State<'_, AudioService>,
     enabled: bool,
 ) -> Result<AudioState, String> {
-    let prev_status = service.player.get_state().status;
-    let state = service.player.set_loop(enabled)?;
+    let player = Arc::clone(&service.player);
+    let (prev_status, state) = tauri::async_runtime::spawn_blocking(move || {
+        let prev = player.get_state().status;
+        let st = player.set_loop(enabled)?;
+        Ok::<_, String>((prev, st))
+    })
+    .await
+    .map_err(|e| format!("Audio set_loop task failed: {}", e))??;
     if state.status != prev_status {
         emit_state(&app, &state);
     }
@@ -243,7 +270,7 @@ pub fn audio_set_loop(
 }
 
 #[tauri::command]
-pub fn audio_set_compressor(
+pub async fn audio_set_compressor(
     app: AppHandle,
     service: State<'_, AudioService>,
     enabled: Option<bool>,
@@ -253,15 +280,21 @@ pub fn audio_set_compressor(
     attack_secs: Option<f32>,
     release_secs: Option<f32>,
 ) -> Result<AudioState, String> {
-    let prev_status = service.player.get_state().status;
-    let state = service.player.set_compressor_params(
-        enabled,
-        threshold_db,
-        knee_db,
-        ratio,
-        attack_secs,
-        release_secs,
-    )?;
+    let player = Arc::clone(&service.player);
+    let (prev_status, state) = tauri::async_runtime::spawn_blocking(move || {
+        let prev = player.get_state().status;
+        let st = player.set_compressor_params(
+            enabled,
+            threshold_db,
+            knee_db,
+            ratio,
+            attack_secs,
+            release_secs,
+        )?;
+        Ok::<_, String>((prev, st))
+    })
+    .await
+    .map_err(|e| format!("Audio set_compressor task failed: {}", e))??;
     if state.status != prev_status {
         emit_state(&app, &state);
     }
@@ -306,8 +339,11 @@ pub async fn audio_crossfade(
 }
 
 #[tauri::command]
-pub fn audio_get_state(service: State<'_, AudioService>) -> Result<AudioState, String> {
-    Ok(service.player.get_state())
+pub async fn audio_get_state(service: State<'_, AudioService>) -> Result<AudioState, String> {
+    let player = Arc::clone(&service.player);
+    tauri::async_runtime::spawn_blocking(move || player.get_state())
+        .await
+        .map_err(|e| format!("Audio get_state task failed: {}", e))
 }
 
 #[tauri::command]
@@ -318,12 +354,15 @@ pub fn audio_list_output_devices(
 }
 
 #[tauri::command]
-pub fn audio_set_output_device(
+pub async fn audio_set_output_device(
     app: AppHandle,
     service: State<'_, AudioService>,
     device_id: Option<String>,
 ) -> Result<AudioState, String> {
-    let state = service.player.set_output_device(device_id)?;
+    let player = Arc::clone(&service.player);
+    let state = tauri::async_runtime::spawn_blocking(move || player.set_output_device(device_id))
+        .await
+        .map_err(|e| format!("Audio set_output_device task failed: {}", e))??;
     emit_state(&app, &state);
     Ok(state)
 }
