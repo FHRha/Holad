@@ -95,11 +95,17 @@ jobs:
           cache-directories: |
             ~/.cache/tauri
 
-      - name: Install dependencies
-        uses: awalsh128/cache-apt-pkgs-action@v2
+      - name: Cache apt packages
+        uses: actions/cache@v6
         with:
-          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libxdo-dev
-          version: "1.0"
+          path: /var/cache/apt/archives/*.deb
+          key: apt-${{ matrix.suffix }}-v1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libxdo-dev
 
       - name: Make script executable
         run: chmod +x build_release.sh
@@ -259,7 +265,7 @@ jobs:
           key: android-arm64
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018'
 
