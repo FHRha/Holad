@@ -787,7 +787,7 @@ function getStreamRangeHeader(req: express.Request): string | undefined {
 
   if (preloadChunk !== undefined) {
     // CWE-20 & CWE-400: Валидация и защита от DoS/отрицательных значений
-    let chunkSize = 262144; // По умолчанию 256 КБ
+    let chunkSize = 65536; // По умолчанию 64 КБ
     if (typeof preloadChunk === 'string' && preloadChunk !== '' && preloadChunk !== 'true' && preloadChunk !== '1') {
       const parsed = parseInt(preloadChunk, 10);
       if (!Number.isNaN(parsed) && Number.isFinite(parsed)) {

@@ -703,11 +703,16 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         isPlaying: Boolean,
         positionMs: Long,
         speed: Float = 1.0f,
-        isStreaming: Boolean = true
+        isStreaming: Boolean = true,
+        manageAudioFocus: Boolean = true
     ) {
-        Log.i("MediaService", "updatePlaybackState: isPlaying=$isPlaying, pos=${positionMs}ms, speed=$speed, isStreaming=$isStreaming")
+        Log.i("MediaService", "updatePlaybackState: isPlaying=$isPlaying, pos=${positionMs}ms, speed=$speed, isStreaming=$isStreaming, manageAudioFocus=$manageAudioFocus")
         var effectiveIsPlaying = isPlaying
-        if (effectiveIsPlaying && !hasAudioFocus) {
+        if (!manageAudioFocus) {
+            if (hasAudioFocus) {
+                abandonAudioFocus()
+            }
+        } else if (effectiveIsPlaying && !hasAudioFocus) {
             if (!requestAudioFocus()) {
                 Log.w("MediaService", "updatePlaybackState: AudioFocus denied, refusing STATE_PLAYING")
                 effectiveIsPlaying = false

@@ -36,7 +36,7 @@ export const getStreamUrl = (id: string, options?: { preloadChunk?: boolean }) =
     formatParam = 'format=opus&maxBitRate=256';
   }
 
-  const chunkParam = options?.preloadChunk ? '&preloadChunk=262144' : '';
+  const chunkParam = options?.preloadChunk ? '&preloadChunk=65536' : '';
 
   if (!isAuthenticated) {
     return `${proxyUrl}/api/stream/${id}?${formatParam}${chunkParam}`;

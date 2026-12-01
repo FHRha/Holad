@@ -470,7 +470,7 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
         const rawUrl = track.streamUrl || track.src;
         if (typeof rawUrl === 'string' && rawUrl.includes('/api/stream/') && !rawUrl.includes('preloadChunk=')) {
             const separator = rawUrl.includes('?') ? '&' : '?';
-            const boundedUrl = `${rawUrl}${separator}preloadChunk=262144`;
+            const boundedUrl = `${rawUrl}${separator}preloadChunk=65536`;
             trackToPreload = {
                 ...track,
                 ...(track.streamUrl ? { streamUrl: boundedUrl } : {}),

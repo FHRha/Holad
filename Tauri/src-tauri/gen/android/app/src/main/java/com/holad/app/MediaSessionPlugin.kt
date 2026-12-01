@@ -56,6 +56,7 @@ class PlaybackStateArgs {
     var position: Double? = null // seconds
     var playbackRate: Float? = null
     var isStreaming: Boolean = true
+    var manageAudioFocus: Boolean = true
 }
 
 @InvokeArg
@@ -86,6 +87,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
     private var pendingPositionMs: Long = 0L
     private var pendingSpeed: Float = 1.0f
     private var pendingIsStreaming: Boolean = true
+    private var pendingManageAudioFocus: Boolean = true
 
     private var webView: WebView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -123,7 +125,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
                 svc?.updateMetadata(pendingTitle ?: "", pendingArtist ?: "", pendingAlbum ?: "", pendingDurationMs, pendingArtworkUrl)
             }
             if (pendingIsPlaying || pendingPositionMs > 0) {
-                svc?.updatePlaybackState(pendingIsPlaying, pendingPositionMs, pendingSpeed, pendingIsStreaming)
+                svc?.updatePlaybackState(pendingIsPlaying, pendingPositionMs, pendingSpeed, pendingIsStreaming, pendingManageAudioFocus)
             }
         }
 
@@ -790,13 +792,15 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
         val positionMs = ((args.position ?: 0.0) * 1000).toLong()
         val speed = args.playbackRate ?: 1.0f
         val isStreaming = args.isStreaming
+        val manageAudioFocus = args.manageAudioFocus
 
-        Log.i(TAG, "setPlaybackState command: isPlaying=$isPlaying, position=${positionMs}ms, speed=$speed, isStreaming=$isStreaming")
+        Log.i(TAG, "setPlaybackState command: isPlaying=$isPlaying, position=${positionMs}ms, speed=$speed, isStreaming=$isStreaming, manageAudioFocus=$manageAudioFocus")
 
         pendingIsPlaying = isPlaying
         pendingPositionMs = positionMs
         pendingSpeed = speed
         pendingIsStreaming = isStreaming
+        pendingManageAudioFocus = manageAudioFocus
 
         val svc = mediaService ?: MediaService.instance
         if (isPlaying && !MediaService.isAppInForeground && (!MediaService.isRunning || svc == null)) {
@@ -815,7 +819,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
             }
         }
 
-        svc?.updatePlaybackState(isPlaying, positionMs, speed, isStreaming)
+        svc?.updatePlaybackState(isPlaying, positionMs, speed, isStreaming, manageAudioFocus)
         invoke.resolve()
     }
 

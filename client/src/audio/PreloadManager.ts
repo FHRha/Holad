@@ -44,7 +44,7 @@ export class PreloadManager {
 
         if (streamUrl.includes('/api/stream/') && !streamUrl.includes('preloadChunk=')) {
             const separator = streamUrl.includes('?') ? '&' : '?';
-            streamUrl = `${streamUrl}${separator}preloadChunk=262144`;
+            streamUrl = `${streamUrl}${separator}preloadChunk=65536`;
         }
 
         this.isPreloading = true;

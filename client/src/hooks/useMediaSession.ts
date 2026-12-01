@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { usePlayerStore } from '../store/playerStore';
 import { useAudioStore } from '../store/audioStore';
 import { useDownloadStore } from '../store/downloadStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { useIsActiveDevice } from './useIsActiveDevice';
 import { useWindowVisibility, getIsWindowVisible } from './useWindowVisibility';
 import { getCoverArtUrl } from '../api/subsonic';
@@ -73,7 +74,8 @@ export function useMediaSession() {
           isPlaying: isCurrentlyPlaying,
           position: safePosition,
           playbackRate: safeRate,
-          isStreaming: isTrackStreaming(activeTrack)
+          isStreaming: isTrackStreaming(activeTrack),
+          manageAudioFocus: useSettingsStore.getState().audioBackend !== 'web'
         }).catch((err) => {
           console.warn('[MediaSession] plugin:mediaSession|setPlaybackState failed:', err);
         });
@@ -356,7 +358,8 @@ export function useMediaSession() {
         isPlaying: shouldReportPlaying,
         position,
         playbackRate: effectiveRate,
-        isStreaming: isTrackStreaming(currentTrack)
+        isStreaming: isTrackStreaming(currentTrack),
+        manageAudioFocus: useSettingsStore.getState().audioBackend !== 'web'
       }).catch((err) => {
         console.warn('[MediaSession] plugin:mediaSession|setPlaybackState failed:', err);
       });

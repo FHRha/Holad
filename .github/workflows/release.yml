@@ -4,22 +4,30 @@ on:
   push:
     tags:
       - 'v*' # Triggers workflow on version tags like v1.0.0
+    branches:
+      - main
+      - test_full_tauri
+    paths:
+      - 'Tauri/**'
+      - 'installer/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
 
 env:
-  NODE_OPTIONS: "--no-deprecation"
-  ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
   RELEASE_VERSION: ${{ github.ref_name }}
 
 jobs:
   build-web:
     name: Build Web Server and Client
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v3
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -28,7 +36,7 @@ jobs:
           mkdir -p $(pnpm store path)
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -41,20 +49,31 @@ jobs:
         run: ./build_release.sh --skip-tauri --skip-android
         
       - name: Upload Web Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: holad-web-release
           path: artifacts/holad-web-release.tar.gz
+          compression-level: 0
 
   build-linux:
-    name: Build for Linux
-    runs-on: ubuntu-latest
+    name: Build for Linux (${{ matrix.suffix }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            suffix: ubuntu22
+            no_strip: "false"
+          - os: ubuntu-latest
+            suffix: ubuntu26
+            no_strip: "true"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v3
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -63,7 +82,7 @@ jobs:
           mkdir -p $(pnpm store path)
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -73,14 +92,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: Tauri/src-tauri
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+          key: ${{ matrix.suffix }}
+          cache-directories: |
+            ~/.cache/tauri
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libxdo-dev
+        uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libxdo-dev
+          version: "1.0"
 
       - name: Make script executable
         run: chmod +x build_release.sh
@@ -89,32 +109,45 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
           CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+          NO_STRIP: ${{ matrix.no_strip }}
         run: ./build_release.sh --skip-android --skip-client --skip-server --skip-archive
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats || true
+      - name: Suffix Linux artifacts
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: |
+          shopt -s nullglob
+          SUFFIX="${{ matrix.suffix }}"
+          if [ -f "artifacts/Holad-Linux" ]; then
+            mv "artifacts/Holad-Linux" "artifacts/Holad-Linux-${SUFFIX}"
+          fi
+          for ext in AppImage deb tar.gz sig; do
+            for f in artifacts/*."${ext}"; do
+              base="${f%.${ext}}"
+              mv "$f" "${base}-${SUFFIX}.${ext}"
+            done
+          done
 
       - name: Upload Linux AppImage and Update Bundles
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
-          name: holad-linux-appimage
+          name: holad-linux-appimage-${{ matrix.suffix }}
           path: |
             artifacts/*.AppImage
             artifacts/*.tar.gz
             artifacts/*.sig
-            artifacts/Holad-Linux
+            artifacts/Holad-Linux-*
+          compression-level: 0
           if-no-files-found: ignore
 
       - name: Upload Linux Deb
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
-          name: holad-linux-deb
+          name: holad-linux-deb-${{ matrix.suffix }}
           path: artifacts/*.deb
+          compression-level: 0
           if-no-files-found: ignore
 
   build-windows:
@@ -122,10 +155,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v3
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -135,7 +168,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $store
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -151,34 +184,31 @@ jobs:
             }
           }
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Setup Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            Tauri/src-tauri
+            installer/src-tauri
 
       - name: Run Windows build
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
           CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
         run: .\build_release.bat --skip-android --skip-client --skip-server --skip-archive
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats || true
-
-
-
       - name: Upload Windows Setup
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: holad-windows-setup
           path: artifacts/*setup.exe
           if-no-files-found: ignore
 
       - name: Upload Windows MSI and Update Bundles
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: holad-windows-msi
           path: |
@@ -194,10 +224,10 @@ jobs:
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v3
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -206,14 +236,14 @@ jobs:
           mkdir -p $(pnpm store path)
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
           cache-dependency-path: '**/pnpm-lock.yaml'
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -229,16 +259,13 @@ jobs:
           workspaces: Tauri/src-tauri
           key: android-arm64
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-
       - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018'
 
       - name: Setup Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -255,10 +282,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
           CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
         run: |
           if [ -f "Tauri/src-tauri/gen/android/app/release-key.keystore" ]; then
              export ANDROID_KEYSTORE_FILE="release-key.keystore"
@@ -267,17 +291,17 @@ jobs:
           fi
           ./build_release.sh --skip-tauri --skip-client --skip-server --skip-archive
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats || true
-
       - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: holad-android-apk
           path: artifacts/*.apk
+          compression-level: 0
+
   create-release:
     name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-web, build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
     permissions:
@@ -286,42 +310,42 @@ jobs:
       VT_API_KEY: ${{ secrets.VT_API_KEY }}
     steps:
       - name: Download Web Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: holad-web-release
           merge-multiple: true
         continue-on-error: true
 
       - name: Download Linux AppImage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          pattern: holad-linux-appimage
+          pattern: holad-linux-appimage*
           merge-multiple: true
         continue-on-error: true
 
       - name: Download Linux Deb
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          pattern: holad-linux-deb
+          pattern: holad-linux-deb*
           merge-multiple: true
         continue-on-error: true
 
       - name: Download Windows Setup
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: holad-windows-setup
           merge-multiple: true
         continue-on-error: true
 
       - name: Download Windows MSI
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: holad-windows-msi
           merge-multiple: true
         continue-on-error: true
 
       - name: Download Android Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: holad-android-apk
           merge-multiple: true
@@ -330,7 +354,7 @@ jobs:
       - name: Clean up internal artifacts and generate SHA256 Checksums
         run: |
           rm -f control.tar.gz data.tar.gz 2>/dev/null || true
-          sha256sum holad-web-release.tar.gz Holad*.tar.gz Holad-Linux *.apk *.exe *.msi *.AppImage *.deb *.zip 2>/dev/null > SHA256SUMS || true
+          sha256sum holad-web-release.tar.gz Holad*.tar.gz Holad-Linux* *.apk *.exe *.msi *.AppImage *.deb *.zip 2>/dev/null > SHA256SUMS || true
 
       - name: Release
         uses: softprops/action-gh-release@v2
@@ -340,7 +364,7 @@ jobs:
             holad-web-release.tar.gz
             SHA256SUMS
             Holad*.tar.gz
-            Holad-Linux
+            Holad-Linux*
             *.apk
             *.exe
             *.msi
