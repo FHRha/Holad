@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, CloudOff, HardDriveDownload, Sparkles, Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -41,14 +42,14 @@ export default function OfflineModeModal({ isOpen = true, onClose, onToggleOffli
     onClose();
   };
 
-  return (
+  const modal = (
     <div 
       className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 backdrop-blur-md animate-in fade-in duration-200 p-4 pt-[max(1rem,var(--safe-area-inset-top))] pb-[max(1rem,var(--safe-area-inset-bottom))] pl-[max(1rem,var(--safe-area-inset-left))] pr-[max(1rem,var(--safe-area-inset-right))]"
       onClick={onClose}
       data-testid="offline-mode-modal"
     >
       <div 
-        className="bg-card w-full max-w-md rounded-2xl shadow-2xl border border-white/10 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+        className="bg-card w-full max-w-md max-h-full overflow-y-auto rounded-2xl shadow-2xl border border-white/10 flex flex-col animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-6 pb-4 flex items-start justify-between">
@@ -129,4 +130,6 @@ export default function OfflineModeModal({ isOpen = true, onClose, onToggleOffli
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
 }

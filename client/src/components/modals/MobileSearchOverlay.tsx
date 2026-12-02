@@ -1,6 +1,7 @@
 import { motion, AnimatePresence } from 'framer-motion';
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Play, Music, Disc, Users, ArrowLeft, Search } from 'lucide-react';
 import { getCoverArtUrl } from '../../api/subsonic';
 import { formatTime } from '../../utils/timeFormat';
@@ -48,7 +49,7 @@ export default function MobileSearchOverlay() {
 
   // Handled declaratively via AnimatePresence
 
-  return (
+  const overlay = (
     <AnimatePresence>
       {isSearchOpen && (
         <motion.div 
@@ -212,4 +213,6 @@ export default function MobileSearchOverlay() {
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(overlay, document.body) : null;
 }

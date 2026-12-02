@@ -411,7 +411,7 @@ function MainAppContent() {
 
   return (
     <GlobalDndProvider>
-      <Toaster theme={effectiveToastTheme} position="bottom-center" richColors />
+      <Toaster theme={effectiveToastTheme} position="bottom-center" richColors style={{ marginBottom: 'var(--safe-area-inset-bottom)' }} />
       <div className="flex flex-col h-[100dvh] bg-background text-foreground overflow-hidden font-sans relative">
         {isMobile && <MobileBackground />}
         <div className="flex flex-1 overflow-hidden relative z-10">

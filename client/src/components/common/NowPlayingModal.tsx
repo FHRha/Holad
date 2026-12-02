@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence } from 'framer-motion';
 import { useUIStore } from '../../store/uiStore';
 import { usePlayerStore } from '../../store/playerStore';
@@ -94,7 +95,7 @@ export default function NowPlayingModal() {
 
   const desktopOnClose = role === 'listener' ? undefined : handleClose;
 
-  return (
+  const content = (
     <>
       {!isMobile ? (
         shouldRenderDesktop && (
@@ -110,4 +111,6 @@ export default function NowPlayingModal() {
       )}
     </>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : null;
 }

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { X, Download, SkipForward, Loader2, AlertCircle, ExternalLink, Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
@@ -51,9 +52,9 @@ export default function UpdateModal() {
     ? ((progress.total) / (1024 * 1024)).toFixed(1) 
     : (updateInfo.size ? (updateInfo.size / (1024 * 1024)).toFixed(1) : '');
 
-  return (
+  const modal = (
     <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 p-4 pt-[max(1rem,var(--safe-area-inset-top))] pb-[max(1rem,var(--safe-area-inset-bottom))] pl-[max(1rem,var(--safe-area-inset-left))] pr-[max(1rem,var(--safe-area-inset-right))]">
-      <div className="bg-card w-full max-w-md rounded-2xl shadow-2xl border border-border overflow-hidden flex flex-col">
+      <div className="bg-card w-full max-w-md max-h-full overflow-y-auto rounded-2xl shadow-2xl border border-border flex flex-col">
         <div className="flex items-center justify-between p-4 border-b border-border bg-foreground/[0.02]">
           <h2 className="text-xl font-bold text-foreground">
             {t('update.available', 'Update Available')}
@@ -210,4 +211,6 @@ export default function UpdateModal() {
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
 }

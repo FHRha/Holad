@@ -696,10 +696,23 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     }
   }, [currentTrack, srcTrackId, audioSrc, srcLoading, isActiveDevice, isSpeakerDj, audioRefs, setAudioElement, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, initialPosition, setInitialPosition, setIsPlaying, playActionId, isAvailable, audioBackend, cancelStandbyPreload]);
 
+  const restoredLocalStorageTrackIdRef = useRef<string | null>(null);
+
   // Handle async initialPosition restoring for the first track
   useEffect(() => {
+    const currentIsPlaying = usePlayerStore.getState().isPlaying;
+    if (currentTrack?.id && (currentIsPlaying || prevIsPlayingRef.current)) {
+      restoredLocalStorageTrackIdRef.current = currentTrack.id;
+    }
+
     let posMs = initialPosition;
-    if (posMs <= 0 && currentTrack?.id) {
+    if (
+      posMs <= 0 &&
+      currentTrack?.id &&
+      !currentIsPlaying &&
+      !prevIsPlayingRef.current &&
+      restoredLocalStorageTrackIdRef.current !== currentTrack.id
+    ) {
       const savedTrack = localStorage.getItem('holad_track');
       const savedTime = localStorage.getItem('holad_time');
       if (savedTrack === currentTrack.id && savedTime) {
@@ -715,9 +728,12 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       latestPositionRef.current = Math.round(posSec);
       if (currentTrack?.id) {
         latestTrackIdRef.current = currentTrack.id;
+        if (initialPosition <= 0) {
+          restoredLocalStorageTrackIdRef.current = currentTrack.id;
+        }
       }
       const dur = currentTrack.duration && currentTrack.duration > 0 ? currentTrack.duration : 1;
-      if (!isPlaying) {
+      if (!currentIsPlaying) {
         if (isActiveDevice) {
           const isNativeAudio = isTauri() && audioBackend !== 'web';
           const deck = (engineRef.current as any).getActiveDeck?.();
@@ -733,8 +749,17 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       if (initialPosition > 0) {
         setInitialPosition(0);
       }
+    } else if (
+      initialPosition <= 0 &&
+      currentTrack?.id &&
+      audioSrc &&
+      !srcLoading &&
+      !currentIsPlaying &&
+      !prevIsPlayingRef.current
+    ) {
+      restoredLocalStorageTrackIdRef.current = currentTrack.id;
     }
-  }, [initialPosition, currentTrack, audioSrc, srcLoading, isPlaying, isActiveDevice, setInitialPosition, audioBackend]);
+  }, [initialPosition, currentTrack, audioSrc, srcLoading, isActiveDevice, setInitialPosition, audioBackend]);
 
   const previousTrackIdRef = useRef<string | null>(null);
   useEffect(() => {

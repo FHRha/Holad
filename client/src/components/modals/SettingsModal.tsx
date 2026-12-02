@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import { X, Palette, Settings2, MonitorPlay, HardDrive, Speaker, Sliders, Globe, RotateCcw } from 'lucide-react';
@@ -123,7 +124,7 @@ export default function SettingsModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen, handleClose]);
 
-  return (
+  const modal = (
     <AnimatePresence>
       {isModalOpen && (
         <motion.div
@@ -405,4 +406,6 @@ export default function SettingsModal({
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
 }

@@ -83,7 +83,7 @@ export default function MobileJamPlayerUI({ onClose }: { onClose: () => void }) 
   const showSessionButton = !isStandalone;
 
   return (
-    <div className="fixed inset-0 h-[100dvh] w-full bg-background flex flex-col text-foreground overflow-hidden z-[100] animate-in slide-in-from-bottom-full fade-in-0 duration-300">
+    <div className="fixed inset-0 h-[100dvh] w-full bg-background flex flex-col text-foreground overflow-hidden z-[100] pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)] animate-in slide-in-from-bottom-full fade-in-0 duration-300">
       <div 
         className="absolute inset-0 z-0 bg-cover bg-center blur-[60px] opacity-60 saturate-150 scale-110 transform-gpu will-change-transform"
         style={{ backgroundImage: coverArtLowRes ? `url("${coverArtLowRes}")` : undefined }}
@@ -207,9 +207,9 @@ export default function MobileJamPlayerUI({ onClose }: { onClose: () => void }) 
       />
 
       {showSessionMenu && (
-        <div className="absolute inset-0 z-[200] flex items-end justify-center sm:items-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="absolute inset-0 z-[200] flex items-end justify-center sm:items-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 pt-[var(--safe-area-inset-top)] pl-[var(--safe-area-inset-left)] pr-[var(--safe-area-inset-right)]">
           <div 
-            className="w-full sm:w-[400px] bg-background/90 backdrop-blur-xl transform-gpu border border-border rounded-t-3xl sm:rounded-3xl p-6 pb-[calc(1.5rem+var(--safe-area-inset-bottom))] sm:pb-6 flex flex-col gap-4 animate-in slide-in-from-bottom-10 sm:slide-in-from-bottom-0 sm:zoom-in-95"
+            className="w-full sm:w-[400px] max-h-[calc(100dvh-2rem-var(--safe-area-inset-top)-var(--safe-area-inset-bottom))] overflow-y-auto bg-background/90 backdrop-blur-xl transform-gpu border border-border rounded-t-3xl sm:rounded-3xl p-6 pb-[calc(1.5rem+var(--safe-area-inset-bottom))] sm:pb-6 flex flex-col gap-4 animate-in slide-in-from-bottom-10 sm:slide-in-from-bottom-0 sm:zoom-in-95"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-2">

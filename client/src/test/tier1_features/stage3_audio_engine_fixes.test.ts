@@ -282,5 +282,53 @@ describe('Stage 3: Audio Engine & Hook Fixes', () => {
 
       engine.destroy();
     });
+
+    it('does not roll back audio position to stale localStorage.holad_time when pausing', async () => {
+      const el0 = createMockAudioElement();
+      const el1 = createMockAudioElement();
+      const engine = AudioEngine.getInstance();
+      engine.initialize([el0, el1]);
+
+      const t1 = { ...createMockTrack('pause-1', 'Pause 1', 200), streamUrl: 'https://example.com/pause-1' };
+
+      // Simulate stale throttled localStorage value from earlier in playback
+      localStorage.setItem('holad_track', 'pause-1');
+      localStorage.setItem('holad_time', '25');
+
+      // Playback is currently at 60s (30% of 200s)
+      el0.currentTime = 60;
+      engine.setCurrentTrack(t1);
+      engine.setDeckTrackId(0, 'pause-1');
+      useAudioStore.setState({ duration: 200, progress: 30 });
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        isPlaying: true,
+        isSessionHydrated: true,
+        playActionId: 1,
+        initialPosition: 0,
+      });
+
+      const deck = (engine as any).getActiveDeck();
+      const seekSpy = deck ? vi.spyOn(deck, 'seek') : null;
+
+      const ref0 = { current: el0 };
+      const ref1 = { current: el1 };
+
+      renderHook(() => useAudioEngine([ref0, ref1], t1));
+
+      // Pause playback while localStorage still has stale 25s
+      act(() => {
+        usePlayerStore.setState({ isPlaying: false });
+      });
+
+      if (seekSpy) {
+        expect(seekSpy).not.toHaveBeenCalledWith(25, expect.anything());
+      }
+      expect(useAudioStore.getState().progress).toBe(30);
+      expect(localStorage.getItem('holad_time')).not.toBe('25');
+
+      engine.destroy();
+    });
   });
 });

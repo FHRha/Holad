@@ -36,14 +36,17 @@ export default function Dropdown({
     const el = dropdownRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const safeBottomCss = Number.parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue('--safe-area-inset-bottom')
-    ) || 0;
-    const safeBottomWin = (window as Window & { __HOLAD_SAFE_AREA__?: { bottom?: number } }).__HOLAD_SAFE_AREA__?.bottom ?? 0;
+    const rootStyle = getComputedStyle(document.documentElement);
+    const holadSafeArea = (window as Window & { __HOLAD_SAFE_AREA__?: { top?: number; bottom?: number } }).__HOLAD_SAFE_AREA__;
+    const safeTopCss = Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-top')) || 0;
+    const safeTopWin = holadSafeArea?.top ?? 0;
+    const safeTop = Math.max(safeTopCss, safeTopWin);
+    const safeBottomCss = Number.parseFloat(rootStyle.getPropertyValue('--safe-area-inset-bottom')) || 0;
+    const safeBottomWin = holadSafeArea?.bottom ?? 0;
     const safeBottom = Math.max(safeBottomCss, safeBottomWin);
     const spaceBelow = window.innerHeight - safeBottom - rect.bottom;
-    const openUpward = spaceBelow < 220 && rect.top > spaceBelow;
-    const availableHeight = openUpward ? rect.top - 12 : spaceBelow - 12;
+    const openUpward = spaceBelow < 220 && rect.top - safeTop > spaceBelow;
+    const availableHeight = openUpward ? rect.top - safeTop - 12 : spaceBelow - 12;
     setMenuStyle({
       position: 'fixed',
       left: rect.left,

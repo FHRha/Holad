@@ -65,12 +65,12 @@ describe('Tier 1 - R8: Strict UI Preservation & Design System Tokens', () => {
   it('R8-3: SettingsModal retains original tab structure and responsive overlay styling', () => {
     useUIStore.setState({ isSettingsOpen: true });
 
-    const { container } = render(
+    const { baseElement } = render(
       React.createElement(SettingsModal)
     );
 
-    // Modal overlay with backdrop blur
-    expect(container.querySelector('.fixed.inset-0')).not.toBeNull();
+    // Modal overlay with backdrop blur (portaled to document.body)
+    expect(baseElement.querySelector('.fixed.inset-0')).not.toBeNull();
   });
 
   it('R8-4: LiquidSeekBar canvas and track elements maintain rounded styling and height classes', () => {
