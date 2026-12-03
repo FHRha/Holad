@@ -8,6 +8,7 @@ import { useWindowVisibility, getIsWindowVisible } from './useWindowVisibility';
 import { getCoverArtUrl } from '../api/subsonic';
 import { getAudioEngine } from '../audio/AudioEngine';
 import { isTauri, isTauriDesktop, isTauriMobile, isMobilePlatform } from '../utils/platform';
+import { StorageManager } from '../utils/StorageManager';
 import { invoke } from '@tauri-apps/api/core';
 
 function isTrackStreaming(track: any): boolean {
@@ -57,8 +58,53 @@ export function useMediaSession() {
   const setIsPlaying = usePlayerStore(state => state.setIsPlaying);
   const nextTrack = usePlayerStore(state => state.nextTrack);
   const prevTrack = usePlayerStore(state => state.prevTrack);
+  const audioBackend = useSettingsStore(state => state.audioBackend);
   const metadataTrackIdRef = useRef<string | null>(null);
   const metadataDurationRef = useRef<number>(0);
+  const prevMetadataPlayingRef = useRef<boolean>(false);
+
+  const syncMobileMetadata = async (
+    track: any,
+    durationSec: number,
+    isCancelled?: () => boolean
+  ) => {
+    const { title, artist, album, coverUrl } = buildTrackMetadataPayload(track);
+    let resolvedArtwork = coverUrl;
+    if (track?.id) {
+      try {
+        const localCover = await StorageManager.getLocalCoverUri(track.id);
+        if (localCover) {
+          resolvedArtwork = localCover;
+        }
+      } catch {
+        // Fallback to network coverUrl
+      }
+    }
+    if (isCancelled?.()) return;
+
+    const retryDelays = [0, 150, 450];
+    for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+      if (isCancelled?.()) return;
+      if (retryDelays[attempt] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        if (isCancelled?.()) return;
+      }
+      try {
+        await invoke('plugin:mediaSession|setMetadata', {
+          title,
+          artist,
+          album,
+          duration: durationSec,
+          artwork: resolvedArtwork
+        });
+        return;
+      } catch (err) {
+        if (attempt === retryDelays.length - 1) {
+          console.warn('[MediaSession] plugin:mediaSession|setMetadata failed:', err);
+        }
+      }
+    }
+  };
 
   const updatePositionState = (position: number, duration: number, playbackRate = 1) => {
     if (!isFinite(duration) || duration <= 0) return;
@@ -117,24 +163,16 @@ export function useMediaSession() {
   };
 
   useEffect(() => {
+    let cancelled = false;
     if (currentTrack) {
       const { title, artist, album, coverUrl, artwork } = buildTrackMetadataPayload(currentTrack);
       const metadata = { title, artist, album, artwork };
-      const audioState = useAudioStore.getState();
-      const effectiveDuration = currentTrack.duration || audioState.duration || 0;
+      const effectiveDuration = currentTrack.duration || 0;
       metadataTrackIdRef.current = currentTrack.id;
       metadataDurationRef.current = effectiveDuration;
 
       if (isTauriMobile()) {
-        invoke('plugin:mediaSession|setMetadata', {
-          title: metadata.title,
-          artist: metadata.artist,
-          album: metadata.album,
-          duration: effectiveDuration,
-          artwork: coverUrl
-        }).catch((err) => {
-          console.warn('[MediaSession] plugin:mediaSession|setMetadata failed:', err);
-        });
+        void syncMobileMetadata(currentTrack, effectiveDuration, () => cancelled);
       } else if (isTauriDesktop()) {
         invoke('desktop_media_set_metadata', {
           title: metadata.title,
@@ -143,14 +181,21 @@ export function useMediaSession() {
           duration: effectiveDuration,
           artwork: coverUrl
         }).catch(() => {});
-      } else if ('mediaSession' in navigator) {
+      }
+
+      if ((!isTauri() || audioBackend === 'web') && 'mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata(metadata);
         navigator.mediaSession.setActionHandler('play', () => setIsPlaying(true));
         navigator.mediaSession.setActionHandler('pause', () => setIsPlaying(false));
+        try {
+          navigator.mediaSession.setActionHandler('stop', () => setIsPlaying(false));
+        } catch {
+          // 'stop' may not be supported by some browsers
+        }
         navigator.mediaSession.setActionHandler('previoustrack', () => prevTrack());
         navigator.mediaSession.setActionHandler('nexttrack', () => nextTrack());
-        navigator.mediaSession.setActionHandler('seekbackward', () => handleSeekOffset(-30));
-        navigator.mediaSession.setActionHandler('seekforward', () => handleSeekOffset(30));
+        navigator.mediaSession.setActionHandler('seekbackward', () => handleSeekOffset(-15));
+        navigator.mediaSession.setActionHandler('seekforward', () => handleSeekOffset(15));
         try {
           navigator.mediaSession.setActionHandler('seekto', (details) => {
             if (details && typeof details.seekTime === 'number' && !isNaN(details.seekTime)) {
@@ -172,11 +217,15 @@ export function useMediaSession() {
           position: 0,
           playbackRate: 0
         }).catch(() => {});
-      } else if ('mediaSession' in navigator) {
+      }
+      if ((!isTauri() || audioBackend === 'web') && 'mediaSession' in navigator) {
         navigator.mediaSession.metadata = null;
       }
     }
-  }, [currentTrack, setIsPlaying, nextTrack, prevTrack]);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack, setIsPlaying, nextTrack, prevTrack, audioBackend]);
 
   useEffect(() => {
     let isSubscribed = true;
@@ -186,8 +235,6 @@ export function useMediaSession() {
 
     const executePlay = () => {
       usePlayerStore.getState().setIsPlaying(true);
-      const engine = getAudioEngine();
-      if (engine) engine.resume().catch(() => {});
     };
     const executePause = () => {
       usePlayerStore.getState().setIsPlaying(false);
@@ -197,15 +244,18 @@ export function useMediaSession() {
 
     const handleAction = (payload: { action: string; seekTime?: number }) => {
       if (!payload || !payload.action) return;
+      const action = String(payload.action).trim().toLowerCase();
+      if (!action) return;
+
       const now = Date.now();
       // Debounce duplicate events arriving within 250ms for the same action
-      if (payload.action === lastActionType && now - lastActionTime < 250) {
+      if (action === lastActionType && now - lastActionTime < 250) {
         return;
       }
       lastActionTime = now;
-      lastActionType = payload.action;
+      lastActionType = action;
 
-      switch (payload.action) {
+      switch (action) {
         case 'play':
           executePlay();
           break;
@@ -214,7 +264,11 @@ export function useMediaSession() {
           executePause();
           break;
         case 'toggle':
-        case 'playpause': {
+        case 'playpause':
+        case 'play_pause':
+        case 'mediaplaypause':
+        case 'headsethook':
+        case 'headset_hook': {
           const playing = usePlayerStore.getState().isPlaying;
           if (playing) {
             executePause();
@@ -224,12 +278,31 @@ export function useMediaSession() {
           break;
         }
         case 'previoustrack':
+        case 'previous':
+        case 'prev':
+        case 'skiptoprevious':
+        case 'skip_to_previous':
           usePlayerStore.getState().prevTrack();
           break;
         case 'nexttrack':
+        case 'next':
+        case 'skiptonext':
+        case 'skip_to_next':
           usePlayerStore.getState().nextTrack();
           break;
+        case 'seekforward':
+        case 'seek_forward':
+        case 'fastforward':
+        case 'fast_forward':
+          handleSeekOffset(15);
+          break;
+        case 'seekbackward':
+        case 'seek_backward':
+        case 'rewind':
+          handleSeekOffset(-15);
+          break;
         case 'seekto':
+        case 'seek_to':
           if (typeof payload.seekTime === 'number' && !isNaN(payload.seekTime)) {
             handleSeek(payload.seekTime);
           }
@@ -272,26 +345,25 @@ export function useMediaSession() {
     window.addEventListener('holad:mediasession:nexttrack', onDirectNext);
     window.addEventListener('holad:mediasession:previoustrack', onDirectPrev);
 
-    let isChannelActive = false;
     let unlistenTauriMedia: (() => void) | undefined;
     let unlistenTauriPluginMedia: (() => void) | undefined;
 
     const registerTauriEventFallbacks = () => {
-      if (!isSubscribed || isChannelActive) return;
+      if (!isSubscribed) return;
       import('@tauri-apps/api/event').then(({ listen }) => {
-        if (!isSubscribed || isChannelActive) return;
+        if (!isSubscribed) return;
         listen<{ action: string; seekTime?: number }>('mediaAction', (event) => {
-          if (isSubscribed && !isChannelActive) handleAction(event.payload);
+          if (isSubscribed) handleAction(event.payload);
         }).then(unlisten => {
-          if (!isSubscribed || isChannelActive) unlisten();
+          if (!isSubscribed) unlisten();
           else unlistenTauriMedia = unlisten;
         }).catch(() => {});
 
         if (isTauriMobile()) {
           listen<{ action: string; seekTime?: number }>('mediaSession:mediaAction', (event) => {
-            if (isSubscribed && !isChannelActive) handleAction(event.payload);
+            if (isSubscribed) handleAction(event.payload);
           }).then(unlisten => {
-            if (!isSubscribed || isChannelActive) unlisten();
+            if (!isSubscribed) unlisten();
             else unlistenTauriPluginMedia = unlisten;
           }).catch(() => {});
         }
@@ -299,6 +371,7 @@ export function useMediaSession() {
     };
 
     if (isTauriMobile()) {
+      registerTauriEventFallbacks();
       import('@tauri-apps/api/core').then(({ Channel, invoke }) => {
         if (!isSubscribed) return;
         try {
@@ -306,21 +379,13 @@ export function useMediaSession() {
           channel.onmessage = (payload) => {
             if (isSubscribed) handleAction(payload);
           };
-          isChannelActive = true;
           invoke('plugin:mediaSession|registerMediaListener', { handler: channel }).catch(() => {
-            invoke('plugin:mediaSession|registerListener', { event: 'mediaAction', handler: channel }).catch(() => {
-              isChannelActive = false;
-              registerTauriEventFallbacks();
-            });
+            invoke('plugin:mediaSession|registerListener', { event: 'mediaAction', handler: channel }).catch(() => {});
           });
         } catch (e) {
           console.warn('[MediaSession] channel registration error:', e);
-          isChannelActive = false;
-          registerTauriEventFallbacks();
         }
-      }).catch(() => {
-        registerTauriEventFallbacks();
-      });
+      }).catch(() => {});
     } else if (isTauri()) {
       registerTauriEventFallbacks();
     }
@@ -354,6 +419,10 @@ export function useMediaSession() {
       const audioState = useAudioStore.getState();
       const duration = audioState.duration || currentTrack?.duration || 0;
       const position = duration > 0 ? (audioState.progress / 100) * duration : 0;
+      if (shouldReportPlaying && !prevMetadataPlayingRef.current && currentTrack) {
+        void syncMobileMetadata(currentTrack, metadataDurationRef.current || duration);
+      }
+      prevMetadataPlayingRef.current = shouldReportPlaying;
       invoke('plugin:mediaSession|setPlaybackState', {
         isPlaying: shouldReportPlaying,
         position,
@@ -395,22 +464,12 @@ export function useMediaSession() {
 
       if (
         isTauriMobile() &&
-        !currentTrack.duration &&
         state.duration > 0 &&
         metadataTrackIdRef.current === currentTrack.id &&
         metadataDurationRef.current <= 0
       ) {
         metadataDurationRef.current = state.duration;
-        const { title, artist, album, coverUrl } = buildTrackMetadataPayload(currentTrack);
-        invoke('plugin:mediaSession|setMetadata', {
-          title,
-          artist,
-          album,
-          duration: state.duration,
-          artwork: coverUrl
-        }).catch((err) => {
-          console.warn('[MediaSession] plugin:mediaSession|setMetadata duration update failed:', err);
-        });
+        void syncMobileMetadata(currentTrack, state.duration);
       }
 
       if (state.isSeeking) return;

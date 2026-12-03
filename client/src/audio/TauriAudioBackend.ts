@@ -345,6 +345,8 @@ export class TauriAudioBackend implements IAudioEngine {
         }
 
         this.activeTrackUrl = streamUrl;
+        this.lastNativeStatus = 'loading';
+        this.currentTime = startPos;
         this.preloadedTrackId = null;
         this.preloadedUrl = null;
         this.gaplessQueuedTrackId = null;

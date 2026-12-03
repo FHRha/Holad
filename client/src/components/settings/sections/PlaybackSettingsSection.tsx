@@ -17,6 +17,7 @@ import {
   Globe,
   Speaker,
   RefreshCw,
+  Headphones,
 } from 'lucide-react';
 import { isTauri } from '../../../utils/StorageManager';
 import { getAudioEngine } from '../../../audio/AudioEngine';
@@ -182,6 +183,23 @@ export default function PlaybackSettingsSection({
                 />
               </div>
             )}
+          </SettingSection>
+
+          {/* Headphones Auto-Resume */}
+          <SettingSection
+            title={t('settings.headphones_auto_resume_section', 'Наушники')}
+            icon={<Headphones size={16} />}
+            isMobile={isMobile}
+          >
+            <SettingToggle
+              title={t('settings.auto_resume_headphones', 'Автовозобновление при подключении наушников')}
+              description={t(
+                'settings.auto_resume_headphones_desc',
+                'Автоматически продолжать воспроизведение при повторном подключении наушников в течение 45 секунд после отключения'
+              )}
+              checked={settings.autoResumeOnHeadphonesConnect}
+              onChange={settings.setAutoResumeOnHeadphonesConnect}
+            />
           </SettingSection>
 
           {/* Default Volume */}

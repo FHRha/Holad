@@ -178,20 +178,42 @@ export function handleHeadphonesDisconnected() {
   }
 
   // Guaranteed flush/save of current position and track with useKeepalive = true before or during engine.pause()
-  if (currentTrack && store.role !== 'listener' && !isJamPath()) {
-    const holadState = useHoladStore.getState();
-    const isDeviceActive = !holadState.roomId || !holadState.activeDeviceId || holadState.activeDeviceId === holadState.deviceId;
-    if (isDeviceActive) {
-      const now = Date.now();
-      usePlayerStore.setState({ playbackUpdatedAt: now });
-      savePlaybackState({
-        currentIndex: store.currentIndex >= 0 ? store.currentIndex : 0,
-        songId: currentTrack.id,
-        position: posSec,
-        isPlaying: false,
-        updatedAt: now
-      }, true).catch(() => {});
-    }
+  const holadState = useHoladStore.getState();
+  const isDeviceActive = !holadState.roomId || !holadState.activeDeviceId || holadState.activeDeviceId === holadState.deviceId;
+  if (currentTrack && store.role !== 'listener' && !isJamPath() && isDeviceActive) {
+    const now = Date.now();
+    usePlayerStore.setState({ playbackUpdatedAt: now });
+    savePlaybackState({
+      currentIndex: store.currentIndex >= 0 ? store.currentIndex : 0,
+      songId: currentTrack.id,
+      position: posSec,
+      isPlaying: false,
+      updatedAt: now
+    }, true).catch(() => {});
+  }
+
+  if (holadState.socket?.connected && holadState.roomId && isDeviceActive) {
+    const positionMs = posSec * 1000;
+    holadState.socket.emit('holad_updateSnapshot', {
+      roomId: holadState.roomId,
+      trackId: currentTrack?.id ?? null,
+      currentIndex: store.currentIndex >= 0 ? store.currentIndex : 0,
+      positionMs,
+      isPlaying: false,
+      playbackRate: store.playbackRate || 1,
+      isShuffle: store.isShuffle,
+      repeatMode: store.repeatMode,
+      queueVersion: store.queueVersion || '',
+    });
+    holadState.socket.emit('holad_updateState', {
+      roomId: holadState.roomId,
+      deviceId: holadState.deviceId,
+      isPlaying: false,
+      currentIndex: store.currentIndex >= 0 ? store.currentIndex : 0,
+      currentTime: posSec,
+      positionMs,
+      lastPausedAt: Date.now(),
+    });
   }
 
   if (store.isPlaying) {
@@ -218,10 +240,6 @@ export function handleHeadphonesConnected() {
     console.log('[AudioDevice] Headphones reconnected within 45s window - auto-resuming playback');
     lastHeadphonesDisconnectedAt = null;
     usePlayerStore.getState().setIsPlaying(true);
-    const engine = getAudioEngine();
-    if (engine) {
-      engine.resume().catch(() => {});
-    }
   }
 }
 

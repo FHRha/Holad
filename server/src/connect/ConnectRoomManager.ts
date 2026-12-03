@@ -238,6 +238,18 @@ export class ConnectRoomManager {
     return false;
   }
 
+  private freezePlayback(room: HoladRoom): void {
+    if (room.snapshot.isPlaying) {
+      const rate = typeof room.snapshot.playbackRate === 'number' && room.snapshot.playbackRate > 0
+        ? room.snapshot.playbackRate
+        : 1;
+      const elapsed = (Date.now() - room.snapshot.timestamp) * rate;
+      room.snapshot.positionMs += Math.max(0, elapsed);
+      room.snapshot.isPlaying = false;
+      room.lastPausedAt = Date.now();
+    }
+  }
+
   public handleLeaseExpiration(roomId: string, deviceId?: string): HoladRoom | undefined {
     const room = this.holadRooms.get(roomId);
     if (!room) return undefined;
@@ -247,14 +259,7 @@ export class ConnectRoomManager {
     }
 
     // Freeze playback & fix current position
-    if (room.snapshot.isPlaying) {
-      const rate = typeof room.snapshot.playbackRate === 'number' && room.snapshot.playbackRate > 0
-        ? room.snapshot.playbackRate
-        : 1;
-      const elapsed = (Date.now() - room.snapshot.timestamp) * rate;
-      room.snapshot.positionMs += Math.max(0, elapsed);
-      room.snapshot.isPlaying = false;
-    }
+    this.freezePlayback(room);
 
     // Transfer active status to the next available online device (e.g. Desktop), keeping playback paused
     const remainingDevices = deviceId
@@ -274,7 +279,8 @@ export class ConnectRoomManager {
         positionMs: room.snapshot.positionMs,
         currentTime: room.snapshot.positionMs / 1000,
         activeDeviceId: nextActive,
-        version: room.snapshot.version
+        version: room.snapshot.version,
+        lastPausedAt: room.lastPausedAt || Date.now()
       };
     }
 
@@ -294,11 +300,24 @@ export class ConnectRoomManager {
     const isActiveDeviceInGrace = room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId);
 
     if (!room.activeDeviceId || (!isActiveDeviceOnline && !isActiveDeviceInGrace)) {
+      this.freezePlayback(room);
       room.activeDeviceId = device.id;
       room.snapshot.activeDeviceId = device.id;
       room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;
       room.snapshot.version++;
       room.snapshot.timestamp = Date.now();
+
+      if (room.cachedState) {
+        room.cachedState = {
+          ...room.cachedState,
+          isPlaying: false,
+          positionMs: room.snapshot.positionMs,
+          currentTime: room.snapshot.positionMs / 1000,
+          activeDeviceId: device.id,
+          version: room.snapshot.version,
+          lastPausedAt: room.lastPausedAt || Date.now()
+        };
+      }
     } else if (room.activeDeviceId === device.id) {
       this.renewLease(roomId, device.id);
     }

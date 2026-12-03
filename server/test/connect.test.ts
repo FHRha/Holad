@@ -106,6 +106,43 @@ describe('ConnectRoomManager Unit Tests', () => {
     expect(room.snapshot.version).toBe(verBefore + 1);
   });
 
+  it('should freeze playback to false when active device is offline and a new device joins via addDevice', () => {
+    manager.addDevice('user_test_1', {
+      id: 'phone-1',
+      name: 'Phone',
+      socketId: 'sock-1'
+    });
+
+    manager.updateSnapshot('user_test_1', 'phone-1', {
+      isPlaying: true,
+      positionMs: 12000,
+      trackId: 'song-xyz'
+    });
+
+    const room = manager.getRoom('user_test_1')!;
+    expect(room.snapshot.isPlaying).toBe(true);
+    expect(room.cachedState?.isPlaying).toBe(true);
+
+    // Simulate phone-1 dropping offline without grace timer (e.g., stale activeDeviceId or expired grace)
+    room.devices = room.devices.filter(d => d.id !== 'phone-1');
+    manager.clearRoomGraceTimers('user_test_1');
+
+    // New desktop device joins
+    manager.addDevice('user_test_1', {
+      id: 'desktop-1',
+      name: 'Desktop',
+      socketId: 'sock-2'
+    });
+
+    expect(room.activeDeviceId).toBe('desktop-1');
+    expect(room.snapshot.activeDeviceId).toBe('desktop-1');
+    expect(room.snapshot.isPlaying).toBe(false);
+    expect(room.snapshot.positionMs).toBeGreaterThanOrEqual(12000);
+    expect(room.cachedState?.isPlaying).toBe(false);
+    expect(room.cachedState?.activeDeviceId).toBe('desktop-1');
+    expect(typeof room.cachedState?.lastPausedAt).toBe('number');
+  });
+
   it('should accept valid updateSnapshot only from active device and reject stale versions', () => {
     manager.addDevice('user_test_1', {
       id: 'phone-1',

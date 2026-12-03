@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { TauriAudioBackend } from '../../audio/TauriAudioBackend';
 import { useAudioEngine } from '../../hooks/useAudioEngine';
+import { useMediaSession } from '../../hooks/useMediaSession';
 import { usePlayerStore } from '../../store/playerStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useAudioStore } from '../../store/audioStore';
@@ -329,6 +330,113 @@ describe('Stage 3: Audio Engine & Hook Fixes', () => {
       expect(localStorage.getItem('holad_time')).not.toBe('25');
 
       engine.destroy();
+    });
+  });
+
+  describe('4. Queue Skip Progress Reset, Prev Wrap, Tauri Loading Guard & MediaSession Actions', () => {
+    it('nextTrack() resets audioStore progress and buffered to 0 when switching tracks', () => {
+      const t1 = createMockTrack('q-1', 'Track 1', 200);
+      const t2 = createMockTrack('q-2', 'Track 2', 200);
+      usePlayerStore.setState({ queue: [t1, t2], currentIndex: 0, repeatMode: 'off', isPlaying: true });
+      useAudioStore.setState({ progress: 99.5, buffered: 100 });
+
+      usePlayerStore.getState().nextTrack();
+
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+      expect(useAudioStore.getState().progress).toBe(0);
+      expect(useAudioStore.getState().buffered).toBe(0);
+    });
+
+    it('prevTrack() wraps to last available track on repeatMode="all" and resets progress', () => {
+      const t1 = createMockTrack('w-1', 'Track 1', 200);
+      const t2 = createMockTrack('w-2', 'Track 2', 200);
+      const t3 = { ...createMockTrack('w-3', 'Unavailable', 200), isUnavailable: true };
+      usePlayerStore.setState({ queue: [t1, t2, t3], currentIndex: 0, repeatMode: 'all', isPlaying: true });
+      useAudioStore.setState({ progress: 85, buffered: 100 });
+
+      usePlayerStore.getState().prevTrack();
+
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+      expect(useAudioStore.getState().progress).toBe(0);
+    });
+
+    it('TauriAudioBackend sets loading guard before audio_load so stale timeupdate events are filtered', async () => {
+      const backend = TauriAudioBackend.getInstance();
+      backend.stop();
+      backend.setCurrentTrack({ id: 'old-id', streamUrl: 'https://example.com/old.mp3', duration: 200 });
+
+      const timeupdateSpy = vi.fn();
+      backend.on('timeupdate', timeupdateSpy);
+
+      let resolveLoad!: (val: any) => void;
+      mockInvoke.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveLoad = resolve;
+      }));
+
+      const playPromise = backend.playTrack(
+        { id: 'new-id', streamUrl: 'https://example.com/new.mp3', duration: 180 },
+        { startTime: 0, immediate: true, autoplay: true }
+      );
+
+      await Promise.resolve();
+      const timeCb = tauriListenCallbacks.get('timeupdate');
+      expect(timeCb).toBeDefined();
+
+      // Emit stale timeupdate from old track URL while new track is loading
+      timeCb?.({
+        payload: {
+          status: 'playing',
+          currentTime: 199,
+          duration: 200,
+          volume: 1,
+          isPlaying: true,
+          url: 'https://example.com/old.mp3',
+        },
+      });
+
+      expect(timeupdateSpy).not.toHaveBeenCalledWith(199, 'new-id');
+
+      resolveLoad({
+        status: 'playing',
+        currentTime: 0,
+        duration: 180,
+        volume: 1,
+        isPlaying: true,
+        url: 'https://example.com/new.mp3',
+      });
+      await playPromise;
+      backend.off('timeupdate', timeupdateSpy);
+    });
+
+    it('useMediaSession normalizes headphone/AVRCP action names', async () => {
+      const t1 = createMockTrack('ms-1', 'MS 1', 200);
+      const t2 = createMockTrack('ms-2', 'MS 2', 200);
+      usePlayerStore.setState({ queue: [t1, t2], currentIndex: 0, isPlaying: false });
+      useAudioStore.setState({ duration: 200, progress: 50 });
+
+      const { unmount } = renderHook(() => useMediaSession());
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('holad:mediasession:action', { detail: { action: '  HEADSET_HOOK  ' } }));
+      });
+      expect(usePlayerStore.getState().isPlaying).toBe(true);
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('holad:mediasession:action', { detail: { action: 'skip_to_next' } }));
+      });
+      expect(usePlayerStore.getState().currentIndex).toBe(1);
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('holad:mediasession:action', { detail: { action: 'skip_to_previous' } }));
+      });
+      expect(usePlayerStore.getState().currentIndex).toBe(0);
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('holad:mediasession:action', { detail: { action: 'stop' } }));
+      });
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+
+      unmount();
     });
   });
 });

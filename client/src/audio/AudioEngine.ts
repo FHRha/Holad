@@ -98,6 +98,9 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
 
         deck.on('timeupdate', (time: number) => {
             if (deckIndex === this.activeIndex) {
+                if (this.currentTrack?.id && this.deckTrackIds[deckIndex] !== this.currentTrack.id) {
+                    return;
+                }
                 if (this.isPreparingPlayback && this.preparingStartPosition > 0 && time === 0) {
                     return;
                 }

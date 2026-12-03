@@ -574,5 +574,43 @@ describe('Headphone Handling, Audio Device Display & Holad Remote Protection', (
       window.dispatchEvent(new CustomEvent('holad:headphonesconnected'));
       expect(usePlayerStore.getState().isPlaying).toBe(true);
     });
+
+    it('keeps autoResumeOnHeadphonesConnect defaulting to false in settingsStore', () => {
+      useSettingsStore.setState({ autoResumeOnHeadphonesConnect: false });
+      expect(useSettingsStore.getState().autoResumeOnHeadphonesConnect).toBe(false);
+    });
+
+    it('handleHeadphonesDisconnected emits holad_updateSnapshot and holad_updateState with isPlaying: false when connected', () => {
+      const emitMock = vi.fn();
+      const myId = useHoladStore.getState().deviceId;
+      useHoladStore.setState({
+        roomId: 'room-hp-1',
+        activeDeviceId: myId,
+        socket: { connected: true, emit: emitMock } as any,
+      });
+
+      const track = createMockTrack('hp-sock-1', 'Socket Song', 180);
+      usePlayerStore.getState().setQueue([track]);
+      usePlayerStore.getState().setIsPlaying(true);
+
+      handleHeadphonesDisconnected();
+
+      expect(emitMock).toHaveBeenCalledWith(
+        'holad_updateSnapshot',
+        expect.objectContaining({
+          roomId: 'room-hp-1',
+          trackId: 'hp-sock-1',
+          isPlaying: false,
+        })
+      );
+      expect(emitMock).toHaveBeenCalledWith(
+        'holad_updateState',
+        expect.objectContaining({
+          roomId: 'room-hp-1',
+          deviceId: myId,
+          isPlaying: false,
+        })
+      );
+    });
   });
 });

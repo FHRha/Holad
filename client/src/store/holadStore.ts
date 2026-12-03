@@ -549,6 +549,15 @@ export const useHoladStore = create<HoladState>((set, get) => {
             typeof playerStore.playbackUpdatedAt === 'number' &&
             (Date.now() - playerStore.playbackUpdatedAt) < 2000;
           const becameActive = currentActive !== effectiveActive && effectiveActive === myDeviceId;
+          const shouldGuardAutoPlay =
+            (becameActive || !playerStore.isSessionHydrated) &&
+            !playerStore.isPlaying &&
+            (playerStore.playActionId === 0 || becameActive);
+          const nextIsPlaying = shouldGuardAutoPlay
+            ? false
+            : (!playerStore.isSessionHydrated
+                ? (playerStore.playActionId > 0 ? playerStore.isPlaying : false)
+                : (becameActive ? playerStore.isPlaying : snapshot.isPlaying));
           const protectActivePosition =
             playerStore.isSessionHydrated &&
             !becameActive &&
@@ -568,7 +577,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
                 queue: mappedQueue,
                 originalQueue: mappedQueue,
                 currentIndex: targetIndex,
-                isPlaying: snapshot.isPlaying,
+                isPlaying: nextIsPlaying,
                 isSessionHydrated: true,
                 ...snapshotExtra,
               });
@@ -579,27 +588,15 @@ export const useHoladStore = create<HoladState>((set, get) => {
               audioStore.setProgress(Math.min(100, (currentPosSec / trackDur) * 100));
             }
 
-            if (!playerStore.isSessionHydrated) {
-              usePlayerStore.setState({
-                queue: mappedQueue,
-                originalQueue: mappedQueue,
-                currentIndex: targetIndex,
-                isPlaying: false,
-                initialPosition: currentPosMs,
-                isSessionHydrated: true,
-                ...snapshotExtra,
-              });
-            } else {
-              usePlayerStore.setState({
-                queue: mappedQueue,
-                originalQueue: mappedQueue,
-                currentIndex: targetIndex,
-                isPlaying: snapshot.isPlaying,
-                initialPosition: currentPosMs,
-                isSessionHydrated: true,
-                ...snapshotExtra,
-              });
-            }
+            usePlayerStore.setState({
+              queue: mappedQueue,
+              originalQueue: mappedQueue,
+              currentIndex: targetIndex,
+              isPlaying: nextIsPlaying,
+              initialPosition: currentPosMs,
+              isSessionHydrated: true,
+              ...snapshotExtra,
+            });
           }
         }
 

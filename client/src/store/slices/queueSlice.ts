@@ -6,6 +6,7 @@ import { isTrackExcluded } from '../../utils/trackFingerprint';
 import { isJamPath } from '../../utils/basePath';
 import { savePlaybackState } from '../../api/playbackState';
 import { isClientOffline } from '../../utils/networkStatus';
+import { useAudioStore } from '../audioStore';
 
 const triggerPlay = () => {
   const store = useHoladStore.getState();
@@ -399,8 +400,14 @@ export const createQueueSlice: StateCreator<
     const hasActiveOfflinePlayback = checkAndMarkOffline(stateNow);
     triggerPlay();
     const now = Date.now();
+    const resetAudioProgress = () => {
+      const audioStore = useAudioStore.getState();
+      audioStore.setProgress(0);
+      audioStore.setBuffered?.(0);
+    };
     set((state) => {
       if (state.repeatMode === 'one') {
+        resetAudioProgress();
         syncQueueToServer(state.queue, state.currentIndex, state.queueVersion, now, {
           ...state,
           initialPosition: 0,
@@ -414,6 +421,7 @@ export const createQueueSlice: StateCreator<
           nextIdx++;
         }
         if (nextIdx < state.queue.length) {
+          resetAudioProgress();
           syncQueueToServer(state.queue, nextIdx, state.queueVersion, now, {
             ...state,
             currentIndex: nextIdx,
@@ -428,6 +436,7 @@ export const createQueueSlice: StateCreator<
           firstIdx++;
         }
         if (firstIdx < state.queue.length) {
+          resetAudioProgress();
           syncQueueToServer(state.queue, firstIdx, state.queueVersion, now, {
             ...state,
             currentIndex: firstIdx,
@@ -446,6 +455,11 @@ export const createQueueSlice: StateCreator<
     const hasActiveOfflinePlayback = checkAndMarkOffline(stateNow);
     triggerPlay();
     const now = Date.now();
+    const resetAudioProgress = () => {
+      const audioStore = useAudioStore.getState();
+      audioStore.setProgress(0);
+      audioStore.setBuffered?.(0);
+    };
     set((state) => {
       if (state.currentIndex > 0) {
         let prevIdx = state.currentIndex - 1;
@@ -453,6 +467,7 @@ export const createQueueSlice: StateCreator<
           prevIdx--;
         }
         if (prevIdx >= 0) {
+          resetAudioProgress();
           syncQueueToServer(state.queue, prevIdx, state.queueVersion, now, {
             ...state,
             currentIndex: prevIdx,
@@ -460,6 +475,21 @@ export const createQueueSlice: StateCreator<
             isPlaying: true
           }, true, true);
           return { currentIndex: prevIdx, initialPosition: 0, isPlaying: true, playbackUpdatedAt: now, playActionId: state.playActionId + 1, hasActiveOfflinePlayback };
+        }
+      } else if (state.currentIndex === 0 && state.repeatMode === 'all' && state.queue.length > 0) {
+        let lastIdx = state.queue.length - 1;
+        while (lastIdx >= 0 && state.queue[lastIdx]?.isUnavailable) {
+          lastIdx--;
+        }
+        if (lastIdx >= 0) {
+          resetAudioProgress();
+          syncQueueToServer(state.queue, lastIdx, state.queueVersion, now, {
+            ...state,
+            currentIndex: lastIdx,
+            initialPosition: 0,
+            isPlaying: true
+          }, true, true);
+          return { currentIndex: lastIdx, initialPosition: 0, isPlaying: true, playbackUpdatedAt: now, playActionId: state.playActionId + 1, hasActiveOfflinePlayback };
         }
       }
       return { ...state, hasActiveOfflinePlayback };

@@ -145,6 +145,31 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   const latestPositionRef = useRef<number>(initialPosition > 0 ? Math.round(initialPosition / 1000) : 0);
   const latestTrackIdRef = useRef<string | null>(currentTrack?.id || null);
 
+  const recoveryAttemptsRef = useRef<number>(0);
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferingWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const needsOnlineRecoveryRef = useRef<boolean>(false);
+  const lastTimeUpdateAtRef = useRef<number>(0);
+  const isActiveDeviceRef = useRef<boolean>(isActiveDevice);
+  useEffect(() => {
+    isActiveDeviceRef.current = isActiveDevice;
+  }, [isActiveDevice]);
+  const audioSrcRef = useRef<string>(audioSrc);
+  useEffect(() => {
+    audioSrcRef.current = audioSrc;
+  }, [audioSrc]);
+
+  const clearRecoveryTimers = useCallback(() => {
+    if (recoveryTimerRef.current) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    if (bufferingWatchdogRef.current) {
+      clearTimeout(bufferingWatchdogRef.current);
+      bufferingWatchdogRef.current = null;
+    }
+  }, []);
+
   const flushPositionToLocalStorage = useCallback((updateTimestamp = true) => {
     if (latestTrackIdRef.current) {
       try {
@@ -544,19 +569,12 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     const isMidTransition = engineRef.current.isTransitioning();
 
     const snapshot = useHoladStore.getState().snapshot;
-    const isHydrated = usePlayerStore.getState().isSessionHydrated;
-    const shouldTransferPlay = isHydrated && didDeviceBecomeActive && Boolean(snapshot && snapshot.trackId === currentTrack.id && snapshot.isPlaying);
 
     // A track should only be actively played if the user explicitly commanded playback (playActionId > 0)
-    // or if the engine was already physically playing across track changes (wasPlayingEngine),
-    // or if this is an explicit device handover.
-    const isActivelyPlaying = (isPlayingStore && (wasPlayingEngine || playActionId > 0)) || shouldTransferPlay;
+    // or if the engine was already physically playing across track changes (wasPlayingEngine).
+    const isActivelyPlaying = isPlayingStore && (wasPlayingEngine || playActionId > 0);
 
     if (isActivelyPlaying && isActiveDevice && !isSpeakerDj) {
-      if (shouldTransferPlay && !isPlayingStore) {
-        setIsPlaying(true);
-      }
-
       const isNativeAudio = isTauri() && audioBackend !== 'web';
       const activeDeckIdx = engineRef.current.getActiveDeckIndex();
       const shouldCrossfade = isCrossfade && wasPlayingEngine && !didDeviceBecomeActive && !isMidTransition;
@@ -567,16 +585,8 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         if (targetEl) setAudioElement(targetEl);
       }
 
-      let startTimeSec = initialPosition > 0 ? initialPosition / 1000 : backendSwitchPositionRef.current;
+      const startTimeSec = initialPosition > 0 ? initialPosition / 1000 : backendSwitchPositionRef.current;
       backendSwitchPositionRef.current = 0;
-      if (shouldTransferPlay && snapshot) {
-        const clientOffset = useHoladStore.getState().clientOffset || 0;
-        const nowServer = Date.now() - clientOffset;
-        const elapsedSec = ((nowServer - snapshot.timestamp) * (snapshot.playbackRate || 1)) / 1000;
-        startTimeSec = (snapshot.positionMs / 1000) + Math.max(0, elapsedSec);
-        const trackDur = currentTrack.duration || 1;
-        useAudioStore.getState().setProgress(Math.min(100, (startTimeSec / trackDur) * 100));
-      }
 
       cancelStandbyPreload();
       triggerAudioSessionSync();
@@ -606,11 +616,17 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         console.warn('Track playback initiation error:', e);
         if (e?.name === 'NotAllowedError') {
           setIsPlaying(false);
+          engineRef.current.pause();
+          return;
         }
-        engineRef.current.pause();
+        if (usePlayerStore.getState().isPlaying && isActiveDeviceRef.current) {
+          scheduleStreamRecovery('playTrack-error', e);
+        } else {
+          engineRef.current.pause();
+        }
       });
 
-      if (initialPosition > 0 || shouldTransferPlay) {
+      if (initialPosition > 0) {
         setInitialPosition(0);
       }
     } else {
@@ -768,6 +784,10 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         flushPositionToLocalStorage(false);
       }
       const nextInitialPos = initialPosition > 0 ? Math.round(initialPosition / 1000) : 0;
+      if (initialPosition <= 0) {
+        setProgress(0);
+      }
+      setDuration(currentTrack.duration || 0);
       latestTrackIdRef.current = currentTrack.id;
       latestPositionRef.current = nextInitialPos;
       accumulatedTimeRef.current = 0;
@@ -945,6 +965,109 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     roleRef.current = role;
   }, [role]);
 
+  const attemptStreamRecovery = useCallback((reason: string) => {
+    const track = currentTrackRef.current;
+    if (!track || !usePlayerStore.getState().isPlaying || !isActiveDeviceRef.current) return;
+    if (isOffline()) {
+      needsOnlineRecoveryRef.current = true;
+      return;
+    }
+    const isNativeAudio = isTauri() && useSettingsStore.getState().audioBackend !== 'web';
+    const streamUrl = audioSrcRef.current || track.streamUrl || track.src || (isNativeAudio ? getStreamUrl(track.id) : '');
+    if (!streamUrl) return;
+
+    const resumePos = Math.max(0, latestPositionRef.current || engineRef.current.getCurrentTime() || 0);
+    console.warn(`[useAudioEngine] Recovering stream (${reason}) from ${resumePos.toFixed(1)}s`);
+    engineRef.current.playTrack(
+      { ...track, streamUrl },
+      {
+        startTime: resumePos,
+        autoplay: true,
+        immediate: true,
+        crossfade: false,
+      }
+    ).then(() => {
+      recoveryAttemptsRef.current = 0;
+      needsOnlineRecoveryRef.current = false;
+    }).catch((err) => {
+      if (err?.name === 'NotAllowedError') {
+        setIsPlaying(false);
+        return;
+      }
+      if (!usePlayerStore.getState().isPlaying || !isActiveDeviceRef.current) return;
+      if (isOffline()) {
+        needsOnlineRecoveryRef.current = true;
+        return;
+      }
+      if (recoveryAttemptsRef.current >= 4) {
+        needsOnlineRecoveryRef.current = true;
+        return;
+      }
+      if (recoveryTimerRef.current) return;
+      const delays = [1500, 3000, 6000, 12000];
+      const delay = delays[Math.min(recoveryAttemptsRef.current, delays.length - 1)];
+      recoveryAttemptsRef.current += 1;
+      recoveryTimerRef.current = setTimeout(() => {
+        recoveryTimerRef.current = null;
+        attemptStreamRecovery(`retry:${reason}`);
+      }, delay);
+    });
+  }, [setIsPlaying]);
+
+  const scheduleStreamRecovery = useCallback((reason: string, err?: any) => {
+    if (err?.name === 'NotAllowedError') {
+      setIsPlaying(false);
+      return;
+    }
+    if (!usePlayerStore.getState().isPlaying || !isActiveDeviceRef.current || !currentTrackRef.current) return;
+    if (isOffline()) {
+      needsOnlineRecoveryRef.current = true;
+      return;
+    }
+    if (recoveryAttemptsRef.current >= 4) {
+      needsOnlineRecoveryRef.current = true;
+      return;
+    }
+    if (recoveryTimerRef.current) return;
+    const delays = [1500, 3000, 6000, 12000];
+    const delay = delays[Math.min(recoveryAttemptsRef.current, delays.length - 1)];
+    recoveryAttemptsRef.current += 1;
+    recoveryTimerRef.current = setTimeout(() => {
+      recoveryTimerRef.current = null;
+      attemptStreamRecovery(reason);
+    }, delay);
+  }, [attemptStreamRecovery, setIsPlaying]);
+
+  useEffect(() => {
+    recoveryAttemptsRef.current = 0;
+    needsOnlineRecoveryRef.current = false;
+    clearRecoveryTimers();
+    return () => {
+      clearRecoveryTimers();
+    };
+  }, [currentTrack?.id, clearRecoveryTimers]);
+
+  useEffect(() => {
+    if (!isPlaying) {
+      recoveryAttemptsRef.current = 0;
+      needsOnlineRecoveryRef.current = false;
+      clearRecoveryTimers();
+    }
+  }, [isPlaying, clearRecoveryTimers]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (needsOnlineRecoveryRef.current && usePlayerStore.getState().isPlaying && isActiveDeviceRef.current && currentTrackRef.current) {
+        recoveryAttemptsRef.current = 0;
+        attemptStreamRecovery('network-online');
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [attemptStreamRecovery]);
+
   // Save progress to Holad server (every 6s during playback)
   useEffect(() => {
     const interval = setInterval(() => {
@@ -973,6 +1096,13 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     const handleTimeUpdate = (currentTime: number, emittedTrackId?: string) => {
       if (emittedTrackId && currentTrack && emittedTrackId !== currentTrack.id) return;
       if (!isSeekingRef.current && currentTrack && isActiveDevice) {
+        recoveryAttemptsRef.current = 0;
+        needsOnlineRecoveryRef.current = false;
+        lastTimeUpdateAtRef.current = Date.now();
+        if (bufferingWatchdogRef.current) {
+          clearTimeout(bufferingWatchdogRef.current);
+          bufferingWatchdogRef.current = null;
+        }
         if (trackIdRef.current !== currentTrack.id) {
           trackIdRef.current = currentTrack.id;
           accumulatedTimeRef.current = 0;
@@ -1074,13 +1204,31 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       const actualDur = (engDur > 0 && isFinite(engDur)) ? engDur : (currentTrack.duration || 0);
 
       // Защита от преждевременного EOF / обрыва сетевого стрима при переключении аудиоустройств или паузе
-      if (deck && actualDur > 3 && currentTime < actualDur - 2.5) {
+      if (actualDur > 3 && currentTime < actualDur - 2.5) {
         console.warn(`[AudioEngine] Premature stream end detected at ${currentTime.toFixed(1)}s / ${actualDur.toFixed(1)}s. Recovering stream instead of skipping track.`);
-        deck.load(audioSrc, currentTime, 'auto').then(() => {
-          if (usePlayerStore.getState().isPlaying) {
-            deck.play().catch(() => {});
+        if (isOffline()) {
+          needsOnlineRecoveryRef.current = true;
+          return;
+        }
+        if (deck) {
+          deck.load(audioSrc, currentTime, 'auto').then(() => {
+            if (usePlayerStore.getState().isPlaying) {
+              deck.play().catch(() => {});
+            }
+          }).catch((err: any) => {
+            scheduleStreamRecovery('premature-ended', err);
+          });
+        } else {
+          const streamUrl = audioSrc || currentTrack.streamUrl || currentTrack.src || (isTauri() && audioBackend !== 'web' && !isOffline() ? getStreamUrl(currentTrack.id) : '');
+          if (streamUrl) {
+            engine.playTrack(
+              { ...currentTrack, streamUrl },
+              { startTime: currentTime, autoplay: true, immediate: true, crossfade: false }
+            ).catch((err: any) => {
+              scheduleStreamRecovery('native-premature-ended', err);
+            });
           }
-        }).catch(() => {});
+        }
         return;
       }
       
@@ -1132,11 +1280,39 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       }
     };
 
+    const handleError = (err: any) => {
+      if (usePlayerStore.getState().isPlaying && isActiveDevice) {
+        scheduleStreamRecovery('engine-error', err);
+      }
+    };
+
+    const handleBuffering = (isBuffering: boolean) => {
+      if (isBuffering && usePlayerStore.getState().isPlaying && isActiveDevice) {
+        if (!bufferingWatchdogRef.current) {
+          bufferingWatchdogRef.current = setTimeout(() => {
+            bufferingWatchdogRef.current = null;
+            if (
+              usePlayerStore.getState().isPlaying &&
+              isActiveDeviceRef.current &&
+              Date.now() - lastTimeUpdateAtRef.current >= 11500
+            ) {
+              attemptStreamRecovery('buffering-watchdog');
+            }
+          }, 12000);
+        }
+      } else if (!isBuffering && bufferingWatchdogRef.current) {
+        clearTimeout(bufferingWatchdogRef.current);
+        bufferingWatchdogRef.current = null;
+      }
+    };
+
     engine.on('timeupdate', handleTimeUpdate);
     engine.on('ended', handleEnded);
     engine.on('requestPreload', handleRequestPreload);
     engine.on('progress', handleProgress);
     engine.on('trackTransitioned', handleTrackTransitioned);
+    engine.on('error', handleError);
+    engine.on('buffering', handleBuffering);
 
     return () => {
       engine.off('timeupdate', handleTimeUpdate);
@@ -1144,8 +1320,10 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       engine.off('requestPreload', handleRequestPreload);
       engine.off('progress', handleProgress);
       engine.off('trackTransitioned', handleTrackTransitioned);
+      engine.off('error', handleError);
+      engine.off('buffering', handleBuffering);
     };
-  }, [currentTrack, isActiveDevice, duration, role, sleepTimer, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, nextTrack, preloadUpcomingTrack, setDuration, setProgress, setIsPlaying, setSleepTimer, flushPositionToLocalStorage, audioSrc, audioBackend]);
+  }, [currentTrack, isActiveDevice, duration, role, sleepTimer, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, nextTrack, preloadUpcomingTrack, setDuration, setProgress, setIsPlaying, setSleepTimer, flushPositionToLocalStorage, audioSrc, audioBackend, scheduleStreamRecovery, attemptStreamRecovery]);
 
   // Holad Syncing: only broadcast if there are multiple devices in the room (remote controller/listener)
   const holadDevices = useHoladStore(s => s.devices);
