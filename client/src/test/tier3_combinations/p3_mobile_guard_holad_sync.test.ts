@@ -66,6 +66,7 @@ describe('Tier 3 - P3: Mobile Autoplay Guard + Remote Holad Sync + Local Queue',
       isRemotePlaying: false,
     });
     useHoladStore.getState().setupStoreSubscriptions();
+    usePlayerStore.setState({ isSessionHydrated: true });
 
     // Selecting a track/queue on mobile forwards remoteCommand setQueue in v2
     usePlayerStore.getState().setQueueAndPlay(createMockAlbumTracks(3), 0);
