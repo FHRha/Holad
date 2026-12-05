@@ -7,7 +7,9 @@ import { listen } from '@tauri-apps/api/event';
 import { isTauriDesktop } from '../utils/platform';
 
 export function useTaskbarControls() {
-  const { isPlaying, nextTrack, prevTrack } = usePlayerStore();
+  const isPlaying = usePlayerStore(s => s.isPlaying);
+  const nextTrack = usePlayerStore(s => s.nextTrack);
+  const prevTrack = usePlayerStore(s => s.prevTrack);
   const prevIsPlayingRef = useRef(false);
 
   const isActiveDevice = useIsActiveDevice();

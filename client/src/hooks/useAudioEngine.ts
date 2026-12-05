@@ -20,7 +20,6 @@ import { getAudioEngine } from '../audio/AudioEngine';
 import { useSocialStore } from '../store/socialStore';
 import { jamSocket } from '../api/socket';
 import { isJamPath } from '../utils/basePath';
-import { getIsWindowVisible, subscribeWindowVisibility } from './useWindowVisibility';
 
 const scheduleIdle = typeof requestIdleCallback !== 'undefined' ? requestIdleCallback : (cb: Function) => setTimeout(cb, 500);
 const cancelIdle = (id: ReturnType<typeof scheduleIdle> | null | undefined) => {
@@ -1360,89 +1359,6 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     }
     return () => clearInterval(interval);
   }, [isPlaying, isActiveDevice, isHoladConnected, hasRemoteDevices]);
-
-  useEffect(() => {
-    if (isActiveDevice || !isHoladConnected) return;
-
-    let animationFrame: number | undefined;
-    let lastTime = performance.now();
-    let localCurrentTime = (useAudioStore.getState().progress / 100) * (currentTrack?.duration || 1);
-    const initialSnapshot = useHoladStore.getState().snapshot;
-    if (initialSnapshot && initialSnapshot.positionMs >= 0) {
-      const clientOffset = useHoladStore.getState().clientOffset || 0;
-      const nowServer = Date.now() - clientOffset;
-      const elapsedSec = initialSnapshot.isPlaying ? ((nowServer - initialSnapshot.timestamp) * (initialSnapshot.playbackRate || 1)) / 1000 : 0;
-      localCurrentTime = Math.max(0, (initialSnapshot.positionMs / 1000) + elapsedSec);
-    }
-    if (currentTrack && currentTrack.duration) {
-      setProgress((localCurrentTime / currentTrack.duration) * 100);
-    }
-    let isWindowVisible = getIsWindowVisible();
-
-    const socket = useHoladStore.getState().socket;
-
-    const onSyncTime = (data: { currentTime: number }) => {
-      localCurrentTime = data.currentTime;
-      lastTime = performance.now();
-      if (isWindowVisible && currentTrack && currentTrack.duration) {
-        setProgress((localCurrentTime / currentTrack.duration) * 100);
-      }
-    };
-
-    if (socket) {
-      socket.on('holad_syncTime', onSyncTime);
-    }
-
-    const tick = () => {
-      if (!isWindowVisible) {
-        animationFrame = undefined;
-        return;
-      }
-
-      if (currentTrack && currentTrack.duration && duration !== currentTrack.duration) {
-        setDuration(currentTrack.duration);
-      }
-
-      if (usePlayerStore.getState().isPlaying && currentTrack && currentTrack.duration) {
-        const now = performance.now();
-        const delta = (now - lastTime) / 1000;
-        lastTime = now;
-        localCurrentTime += delta;
-        if (!useAudioStore.getState().isSeeking) {
-          setProgress((localCurrentTime / currentTrack.duration) * 100);
-        }
-      } else {
-        lastTime = performance.now();
-      }
-      animationFrame = requestAnimationFrame(tick);
-    };
-
-    const unsubVis = subscribeWindowVisibility((visible) => {
-      isWindowVisible = visible;
-      if (visible) {
-        lastTime = performance.now();
-        if (currentTrack && currentTrack.duration) {
-          setProgress((localCurrentTime / currentTrack.duration) * 100);
-        }
-        if (!animationFrame) {
-          animationFrame = requestAnimationFrame(tick);
-        }
-      } else if (animationFrame) {
-        cancelAnimationFrame(animationFrame);
-        animationFrame = undefined;
-      }
-    });
-
-    if (isWindowVisible) {
-      animationFrame = requestAnimationFrame(tick);
-    }
-
-    return () => {
-      if (animationFrame) cancelAnimationFrame(animationFrame);
-      unsubVis();
-      if (socket) socket.off('holad_syncTime', onSyncTime);
-    };
-  }, [isActiveDevice, currentTrack, isHoladConnected, duration, setDuration, setProgress]);
 
   const handleCustomSeekEnd = useCallback((val: number) => {
     const dur = duration || currentTrack?.duration || 0;

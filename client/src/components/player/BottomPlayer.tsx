@@ -39,13 +39,13 @@ const MiniProgressBar = React.memo(function MiniProgressBar() {
     <div className="absolute bottom-0 left-4 right-4 h-[2px] overflow-hidden rounded-t-full">
       {buffered > 0 && (
         <div 
-          className="absolute bottom-0 left-0 h-full bg-white/40 z-0 transition-all duration-300 pointer-events-none" 
-          style={{ width: `${buffered}%` }} 
+          className="absolute bottom-0 left-0 h-full w-full origin-left bg-white/40 z-0 transition-transform duration-300 pointer-events-none" 
+          style={{ transform: `scaleX(${Math.max(0, Math.min(1, buffered / 100))})` }} 
         />
       )}
       <div 
-        className="absolute bottom-0 left-0 h-full bg-primary z-10 transition-all opacity-80" 
-        style={{ width: `${progress}%` }} 
+        className="absolute bottom-0 left-0 h-full w-full origin-left bg-primary z-10 transition-transform duration-200 opacity-80" 
+        style={{ transform: `scaleX(${Math.max(0, Math.min(1, progress / 100))})` }} 
       />
     </div>
   );

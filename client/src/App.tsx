@@ -501,8 +501,7 @@ function MainAppContent() {
 }
 
 function MobileBackground() {
-  const { queue, currentIndex } = usePlayerStore();
-  const currentTrack = queue[currentIndex];
+  const currentTrack = usePlayerStore(s => s.queue[s.currentIndex]);
   const [bgUrl, setBgUrl] = useState<string>('');
 
   useEffect(() => {

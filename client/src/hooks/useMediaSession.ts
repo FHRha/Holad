@@ -174,7 +174,13 @@ export function useMediaSession() {
       metadataDurationRef.current = effectiveDuration;
 
       if (isTauriMobile()) {
-        void syncMobileMetadata(currentTrack, effectiveDuration, () => cancelled);
+        if (isActiveDevice) {
+          void syncMobileMetadata(currentTrack, effectiveDuration, () => cancelled);
+        } else {
+          metadataTrackIdRef.current = null;
+          metadataDurationRef.current = 0;
+          invoke('plugin:mediaSession|stop').catch(() => {});
+        }
       } else if (isTauriDesktop()) {
         invoke('desktop_media_set_metadata', {
           title: metadata.title,
@@ -227,7 +233,7 @@ export function useMediaSession() {
     return () => {
       cancelled = true;
     };
-  }, [currentTrack, setIsPlaying, nextTrack, prevTrack, audioBackend]);
+  }, [currentTrack, setIsPlaying, nextTrack, prevTrack, audioBackend, isActiveDevice]);
 
   useEffect(() => {
     let isSubscribed = true;
@@ -415,6 +421,11 @@ export function useMediaSession() {
     const effectiveRate = shouldReportPlaying ? (playbackRate || 1) : 0.0;
 
     if (isTauriMobile()) {
+      if (!isActiveDevice) {
+        prevMetadataPlayingRef.current = false;
+        invoke('plugin:mediaSession|stop').catch(() => {});
+        return;
+      }
       const audioState = useAudioStore.getState();
       const duration = audioState.duration || currentTrack?.duration || 0;
       const position = duration > 0 ? (audioState.progress / 100) * duration : 0;
