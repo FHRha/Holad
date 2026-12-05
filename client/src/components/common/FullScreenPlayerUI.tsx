@@ -290,7 +290,7 @@ export default function FullScreenPlayerUI({
             artistId={(displayTrack as any).artistId} 
             className="text-2xl text-white/70 mb-2 text-center [text-shadow:0_2px_8px_rgba(0,0,0,0.5)] font-medium" 
           />
-          <p className="text-base text-white/40 mb-8 text-center [text-shadow:0_1px_4px_rgba(0,0,0,0.4)]">{displayTrack.album || 'Unknown Album'}</p>
+          <p className="text-base text-white/40 mb-8 text-center [text-shadow:0_1px_4px_rgba(0,0,0,0.4)]">{displayTrack.album || t('player.unknown_album', 'Неизвестный альбом')}</p>
           
           <div className="flex gap-4">
             <span className="px-4 py-1.5 bg-primary/20 text-primary rounded-full text-xs font-bold tracking-widest border border-primary/30 shadow-md">
@@ -451,7 +451,7 @@ export default function FullScreenPlayerUI({
                 ) : (
                   <div className="text-white/40 text-lg flex flex-col items-center gap-4 mt-20">
                     <p>{t('player.lyrics_not_found')}</p>
-                    <p className="text-sm">Provided by My Server</p>
+                    <p className="text-sm">{t('player.lyrics_provider', 'Источник: ваш сервер')}</p>
                   </div>
                 )}
               </div>

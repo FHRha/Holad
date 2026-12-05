@@ -20,6 +20,7 @@ import {
   Headphones,
 } from 'lucide-react';
 import { isTauri } from '../../../utils/StorageManager';
+import { isTauriDesktop } from '../../../utils/platform';
 import { getAudioEngine } from '../../../audio/AudioEngine';
 import { useSettingsStore } from '../../../store/settingsStore';
 import { usePlayerStore } from '../../../store/playerStore';
@@ -75,7 +76,7 @@ export default function PlaybackSettingsSection({
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
 
   const loadOutputDevices = useCallback(async () => {
-    if (!isTauri()) return;
+    if (!isTauriDesktop()) return;
     setIsLoadingDevices(true);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -91,7 +92,7 @@ export default function PlaybackSettingsSection({
   }, []);
 
   useEffect(() => {
-    if (showAudio && isTauri()) {
+    if (showAudio && isTauriDesktop()) {
       void loadOutputDevices();
     }
   }, [showAudio, loadOutputDevices]);
@@ -352,7 +353,7 @@ export default function PlaybackSettingsSection({
           )}
 
           {/* Audio Output Device (Tauri Desktop only) */}
-          {isTauri() && (
+          {isTauriDesktop() && (
             <SettingSection
               title={t('settings.audio_output_device', 'Устройство вывода звука')}
               icon={<Speaker size={16} />}
@@ -410,77 +411,41 @@ export default function PlaybackSettingsSection({
             isMobile={isMobile}
           >
             <div className="flex flex-col gap-2">
-              {isMobile ? (
-                <div className="relative">
-                  <select
-                    value={settings.streamingQuality || 'raw'}
-                    onChange={(e) => settings.setStreamingQuality(e.target.value as any)}
-                    className="w-full bg-foreground/[0.03] border border-border rounded-xl py-2.5 px-3 text-sm text-foreground outline-none focus:border-primary appearance-none cursor-pointer pr-10"
-                  >
-                    <option value="raw" className="bg-card text-foreground">
-                      {t('settings.quality_original', 'Исходное (Без сжатия / FLAC)')}
-                    </option>
-                    <option value="opus-256" className="bg-card text-foreground">
-                      {t(
-                        'settings.quality_opus_256',
-                        'Opus 256 кбит/с (Рекомендуется, прозрачное)'
-                      )}
-                    </option>
-                    <option value="opus-192" className="bg-card text-foreground">
-                      {t('settings.quality_opus_192', 'Opus 192 кбит/с (Высокое)')}
-                    </option>
-                    <option value="opus-128" className="bg-card text-foreground">
-                      {t(
-                        'settings.quality_opus_128',
-                        'Opus 128 кбит/с (Экономия батареи и трафика)'
-                      )}
-                    </option>
-                    <option value="mp3-320" className="bg-card text-foreground">
-                      {t('settings.quality_mp3_320', 'MP3 320 кбит/с')}
-                    </option>
-                  </select>
-                  <ChevronDown
-                    size={16}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-secondary pointer-events-none"
-                  />
-                </div>
-              ) : (
-                <Dropdown
-                  value={settings.streamingQuality || 'raw'}
-                  onChange={(val) => settings.setStreamingQuality(val)}
-                  options={[
-                    {
-                      label: t(
-                        'settings.quality_original',
-                        'Исходное (Без сжатия / FLAC)'
-                      ),
-                      value: 'raw',
-                    },
-                    {
-                      label: t(
-                        'settings.quality_opus_256',
-                        'Opus 256 кбит/с (Рекомендуется, прозрачное)'
-                      ),
-                      value: 'opus-256',
-                    },
-                    {
-                      label: t('settings.quality_opus_192', 'Opus 192 кбит/с (Высокое)'),
-                      value: 'opus-192',
-                    },
-                    {
-                      label: t(
-                        'settings.quality_opus_128',
-                        'Opus 128 кбит/с (Экономия батареи и трафика)'
-                      ),
-                      value: 'opus-128',
-                    },
-                    {
-                      label: t('settings.quality_mp3_320', 'MP3 320 кбит/с'),
-                      value: 'mp3-320',
-                    },
-                  ]}
-                />
-              )}
+              <Dropdown
+                value={settings.streamingQuality || 'raw'}
+                onChange={(val) => settings.setStreamingQuality(val)}
+                options={[
+                  {
+                    label: t(
+                      'settings.quality_original',
+                      'Исходное (Без сжатия / FLAC)'
+                    ),
+                    value: 'raw',
+                  },
+                  {
+                    label: t(
+                      'settings.quality_opus_256',
+                      'Opus 256 кбит/с (Рекомендуется, прозрачное)'
+                    ),
+                    value: 'opus-256',
+                  },
+                  {
+                    label: t('settings.quality_opus_192', 'Opus 192 кбит/с (Высокое)'),
+                    value: 'opus-192',
+                  },
+                  {
+                    label: t(
+                      'settings.quality_opus_128',
+                      'Opus 128 кбит/с (Экономия батареи и трафика)'
+                    ),
+                    value: 'opus-128',
+                  },
+                  {
+                    label: t('settings.quality_mp3_320', 'MP3 320 кбит/с'),
+                    value: 'mp3-320',
+                  },
+                ]}
+              />
             </div>
           </SettingSection>
 

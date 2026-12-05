@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import i18next from 'i18next';
 import { useSettingsStore, type StreamingQuality, type PreloadMode, type PreloadLookahead, type ClickAction, type AutoDjRepeatBehavior } from './settingsStore';
 import type { CrossfadeCurve } from '../audio/types';
 import { pushPreferences } from '../api/preferences';
@@ -41,7 +42,7 @@ export interface ProfileState {
   renameSlot: (slot: 1 | 2 | 3, newName: string) => Promise<void>;
   clearSlot: (slot: 1 | 2 | 3) => Promise<void>;
   syncWithServerProfiles: (
-    rawProfiles: string | (ProfileSlot | null)[] | { slots?: (ProfileSlot | null)[]; activeSlot?: 1 | 2 | 3 | null },
+    rawProfiles: string | (ProfileSlot | null)[] | { slots?: (ProfileSlot | null)[]; activeSlot?: 1 | 2 | 3 | null } | null | undefined,
     serverUpdatedAt?: number,
     serverActiveSlot?: 1 | 2 | 3 | null
   ) => void;
@@ -103,7 +104,7 @@ export const useProfileStore = create<ProfileState>()(
         const now = Date.now();
         const newSlot: ProfileSlot = {
           slot,
-          name: name.trim() || `Профиль ${slot}`,
+          name: name.trim() || i18next.t('settings.profile_default_name', { slot, defaultValue: `Profile ${slot}` }),
           data,
           updatedAt: now,
         };
@@ -187,7 +188,23 @@ export const useProfileStore = create<ProfileState>()(
       },
 
       syncWithServerProfiles: (rawProfiles, serverUpdatedAt = 0, serverActiveSlot) => {
-        if (!rawProfiles) return;
+        if (!rawProfiles) {
+          const localSlots = get().slots;
+          const hasLocalProfiles = localSlots.some((s) => s !== null);
+          if (hasLocalProfiles) {
+            const localUpdatedAt = get().profilesUpdatedAt || 0;
+            pushPreferences({
+              profiles: JSON.stringify(localSlots),
+            })
+              .then((ok) => {
+                if (ok && get().profilesUpdatedAt === localUpdatedAt) {
+                  set({ profilesUpdatedAt: 0 });
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         try {
           const parsed = typeof rawProfiles === 'string' ? JSON.parse(rawProfiles) : rawProfiles;
           const slotsList = Array.isArray(parsed)

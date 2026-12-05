@@ -249,6 +249,19 @@ export function registerConnectSocketHandlers(
       } catch (e) {
         console.error('[Holad] Failed to sync exclusions on joinRoom:', e);
       }
+
+      // Sync current preferences & profiles from DB to newly joined device
+      try {
+        const prefs = typeof database?.getPreferences === 'function' ? database.getPreferences(normalizedRoom) : null;
+        if (prefs) {
+          socket.emit('holad_remoteCommand', {
+            type: 'preferencesUpdated',
+            payload: prefs
+          });
+        }
+      } catch (e) {
+        console.error('[Holad] Failed to sync preferences on joinRoom:', e);
+      }
     } catch (err) {
       console.error('[Holad] joinRoom error:', err);
     }

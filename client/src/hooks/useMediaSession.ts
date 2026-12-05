@@ -109,6 +109,21 @@ export function useMediaSession() {
     }
   };
 
+  const stopMobileMediaSession = async () => {
+    try {
+      await invoke('plugin:mediaSession|setPlaybackState', {
+        isPlaying: false,
+        position: 0,
+        playbackRate: 0,
+        isStreaming: false,
+        manageAudioFocus: false
+      });
+    } catch {}
+    try {
+      await invoke('plugin:mediaSession|stop');
+    } catch {}
+  };
+
   const updatePositionState = (position: number, duration: number, playbackRate = 1) => {
     if (!isFinite(duration) || duration <= 0) return;
     const safePosition = Math.max(0, Math.min(position, duration));
@@ -180,7 +195,7 @@ export function useMediaSession() {
         } else {
           metadataTrackIdRef.current = null;
           metadataDurationRef.current = 0;
-          invoke('plugin:mediaSession|stop').catch(() => {});
+          void stopMobileMediaSession();
         }
       } else if (isTauriDesktop()) {
         invoke('desktop_media_set_metadata', {
@@ -219,7 +234,7 @@ export function useMediaSession() {
       metadataTrackIdRef.current = null;
       metadataDurationRef.current = 0;
       if (isTauriMobile()) {
-        invoke('plugin:mediaSession|stop').catch(() => {});
+        void stopMobileMediaSession();
       } else if (isTauriDesktop()) {
         invoke('desktop_media_set_state', {
           isPlaying: false,
@@ -433,7 +448,7 @@ export function useMediaSession() {
     if (isTauriMobile()) {
       if (!isActiveDevice) {
         prevMetadataPlayingRef.current = false;
-        invoke('plugin:mediaSession|stop').catch(() => {});
+        void stopMobileMediaSession();
         return;
       }
       const audioState = useAudioStore.getState();

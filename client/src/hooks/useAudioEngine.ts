@@ -103,14 +103,35 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   const loadedNativeTrackIdRef = useRef<string | null>(null);
   const prevTrackIdRef = useRef<string | null>(null);
   const backendSwitchPositionRef = useRef<number>(0);
+  const [webEngineInitTick, setWebEngineInitTick] = useState(0);
+  const standbyPreloadCancelRef = useRef<(() => void) | null>(null);
+
+  const cancelStandbyPreload = useCallback(() => {
+    if (standbyPreloadCancelRef.current) {
+      standbyPreloadCancelRef.current();
+      standbyPreloadCancelRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (prevBackendRef.current !== audioBackend) {
       const prevEngine = engineRef.current;
-      const savedPos = prevEngine.getCurrentTime();
+      let savedPos = prevEngine.getCurrentTime();
+      if (!(savedPos > 0 && isFinite(savedPos))) {
+        if (latestPositionRef.current > 0 && isFinite(latestPositionRef.current)) {
+          savedPos = latestPositionRef.current;
+        } else {
+          const audioState = useAudioStore.getState();
+          const dur = audioState.duration || currentTrackRef.current?.duration || 0;
+          if (audioState.progress > 0 && dur > 0) {
+            savedPos = (audioState.progress / 100) * dur;
+          }
+        }
+      }
       if (savedPos > 0 && isFinite(savedPos)) {
         backendSwitchPositionRef.current = savedPos;
       }
+      cancelStandbyPreload();
       prevEngine.pause();
       prevBackendRef.current = audioBackend;
       engineRef.current = getAudioEngine();
@@ -118,7 +139,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       loadedNativeTrackIdRef.current = null;
       prevTrackIdRef.current = null;
     }
-  }, [audioBackend]);
+  }, [audioBackend, cancelStandbyPreload]);
 
   // Apply saved audio output device on startup/backend switch for Tauri Desktop
   useEffect(() => {
@@ -322,6 +343,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       engineRef.current.initialize([el0, el1]);
       isInitializedRef.current = true;
       setAudioElement(el0);
+      setWebEngineInitTick((t) => t + 1);
 
       const onPlay = () => triggerAudioSessionSync();
       el0.addEventListener('play', onPlay);
@@ -476,14 +498,6 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
   const playActionId = usePlayerStore(s => s.playActionId);
   const isSessionHydrated = usePlayerStore(s => s.isSessionHydrated);
-  const standbyPreloadCancelRef = useRef<(() => void) | null>(null);
-
-  const cancelStandbyPreload = useCallback(() => {
-    if (standbyPreloadCancelRef.current) {
-      standbyPreloadCancelRef.current();
-      standbyPreloadCancelRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     cancelStandbyPreload();
@@ -496,6 +510,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     if (!currentTrack) return;
 
     const isNativeAudio = isTauri() && audioBackend !== 'web';
+    if (!isNativeAudio && !isInitializedRef.current) return;
     const isPassiveAudio = !isActiveDevice || isSpeakerDj;
     let effectiveAudioSrc = isPassiveAudio ? '' : audioSrc;
     let effectiveIsAvailable = isPassiveAudio ? true : isAvailable;
@@ -593,7 +608,6 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       }
 
       const startTimeSec = initialPosition > 0 ? initialPosition / 1000 : backendSwitchPositionRef.current;
-      backendSwitchPositionRef.current = 0;
 
       cancelStandbyPreload();
       triggerAudioSessionSync();
@@ -609,6 +623,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           crossfade: shouldCrossfade,
         }
       ).then(() => {
+        backendSwitchPositionRef.current = 0;
         if (isNativeAudio) {
           loadedNativeTrackIdRef.current = currentTrack.id;
         }
@@ -651,7 +666,6 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       );
 
       let targetPosSec = initialPosition > 0 ? initialPosition / 1000 : backendSwitchPositionRef.current;
-      backendSwitchPositionRef.current = 0;
       if (targetPosSec <= 0 && currentTrack?.id) {
         if (snapshot && snapshot.trackId === currentTrack.id && snapshot.positionMs > 0) {
           targetPosSec = snapshot.positionMs / 1000;
@@ -698,6 +712,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
               crossfade: false,
             }
           ).then(() => {
+            backendSwitchPositionRef.current = 0;
             loadedNativeTrackIdRef.current = currentTrack.id;
           }).catch(() => {});
         });
@@ -714,12 +729,14 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         cancelStandbyPreload();
         const idleHandle = scheduleIdle(() => {
           standbyPreloadCancelRef.current = null;
-          deck.load(preloadAudioSrc, targetPosSec, 'metadata').catch(() => {});
+          deck.load(preloadAudioSrc, targetPosSec, 'metadata').then(() => {
+            backendSwitchPositionRef.current = 0;
+          }).catch(() => {});
         });
         standbyPreloadCancelRef.current = () => cancelIdle(idleHandle);
       }
     }
-  }, [currentTrack, srcTrackId, audioSrc, srcLoading, isActiveDevice, isSpeakerDj, audioRefs, setAudioElement, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, initialPosition, setInitialPosition, setIsPlaying, playActionId, isAvailable, audioBackend, cancelStandbyPreload]);
+  }, [currentTrack, srcTrackId, audioSrc, srcLoading, isActiveDevice, isSpeakerDj, audioRefs, setAudioElement, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, initialPosition, setInitialPosition, setIsPlaying, playActionId, isAvailable, audioBackend, cancelStandbyPreload, webEngineInitTick]);
 
   const restoredLocalStorageTrackIdRef = useRef<string | null>(null);
 
@@ -856,7 +873,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         }
       }
       prevIsPlayingRef.current = isPlaying;
-    }, [isPlaying, currentTrack, isActiveDevice, isSpeakerDj, isSessionHydrated, flushPositionToLocalStorage, flushPlaybackProgressToServer, playActionId, setIsPlaying, cancelStandbyPreload]);
+    }, [isPlaying, currentTrack, isActiveDevice, isSpeakerDj, isSessionHydrated, flushPositionToLocalStorage, flushPlaybackProgressToServer, playActionId, setIsPlaying, cancelStandbyPreload, audioBackend, webEngineInitTick]);
 
   
 

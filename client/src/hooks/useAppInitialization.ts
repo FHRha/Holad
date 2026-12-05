@@ -49,13 +49,11 @@ const applyServerPreferences = (prefs: ServerPreferences | null) => {
   if (syncLanguage && prefs.language) {
     setLanguage(prefs.language);
   }
-  if (prefs.profiles) {
-    useProfileStore.getState().syncWithServerProfiles(
-      prefs.profiles,
-      prefs.updated_at,
-      (prefs as any).activeSlot ?? (prefs as any).active_slot
-    );
-  }
+  useProfileStore.getState().syncWithServerProfiles(
+    prefs.profiles ?? null,
+    prefs.updated_at,
+    (prefs as any).activeSlot ?? (prefs as any).active_slot
+  );
 };
 
 const applyServerIntegrations = (items: ServerIntegrationItem[]) => {

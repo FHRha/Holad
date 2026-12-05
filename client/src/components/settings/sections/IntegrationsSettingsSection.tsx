@@ -55,7 +55,7 @@ export default function IntegrationsSettingsSection({
               <p className="text-[11px] text-secondary leading-normal">
                 {t(
                   'settings.discord_client_id_help',
-                  'По умолчанию используется общий Client ID. Чтобы в Discord отображалось «Слушает Holad», создайте приложение «Holad» на discord.com/developers/applications и вставьте его Application ID.'
+                  'Официальная интеграция Holad уже подключена по умолчанию. При необходимости вы можете указать свой Application ID из discord.com/developers/applications, чтобы настроить отображение статуса.'
                 )}
               </p>
             </div>

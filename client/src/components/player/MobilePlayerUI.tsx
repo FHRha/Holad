@@ -429,7 +429,7 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
   // Playback Controls (Seekbar + Transport Bar)
   const PlaybackControlsContent = (
     <div className="w-full flex flex-col gap-4">
-      <div className="w-full flex flex-col gap-1.5">
+      <div className="w-full flex flex-col gap-1.5" data-no-drag>
         <LiquidSeekBar 
           ref={seekbarRef}
           value={progress / 100} 
@@ -501,7 +501,7 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
       {!isListenerPage && (
         <div 
           onPointerDown={(e) => dragControls.start(e)}
-          className="w-full pt-2 pb-0 flex justify-center items-center z-20 cursor-grab active:cursor-grabbing"
+          className="w-full pt-2 pb-0 flex justify-center items-center z-20 cursor-grab active:cursor-grabbing touch-none"
         >
           <div className="w-10 h-1 rounded-full bg-white/25 cursor-grab active:cursor-grabbing" />
         </div>
@@ -529,7 +529,7 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
           if ((e.target as HTMLElement).closest('button, [role="button"], input, a')) return;
           dragControls.start(e);
         }}
-        className="relative z-10 flex items-center justify-between px-4 py-3 w-full cursor-grab active:cursor-grabbing"
+        className="relative z-10 flex items-center justify-between px-4 py-3 w-full cursor-grab active:cursor-grabbing touch-none"
       >
         {!isListenerPage ? (
           <button 
@@ -583,7 +583,14 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
           <div className="relative z-10 flex-1 flex flex-row items-stretch justify-center w-full max-w-5xl mx-auto pl-[max(1.5rem,var(--safe-area-inset-left))] pr-[max(1.5rem,var(--safe-area-inset-right))] py-2 gap-8 min-h-0 overflow-visible">
             
             {/* Left Column: Fixed Cover, Header, and Adaptive Bottom Control Slot */}
-            <div className="w-[44%] max-w-[380px] h-full flex flex-col justify-between shrink-0 py-2 overflow-visible relative z-10">
+            <div
+              onPointerDown={(e) => {
+                if (!isListenerPage && activeTab === 'player' && !(e.target as HTMLElement).closest('button, [role="button"], input, a, [data-no-drag]')) {
+                  dragControls.start(e);
+                }
+              }}
+              className={`w-[44%] max-w-[380px] h-full flex flex-col justify-between shrink-0 py-2 overflow-visible relative z-10 ${!isListenerPage && activeTab === 'player' ? 'touch-pan-x' : ''}`}
+            >
               
               {/* Middle Area: Technical Badges + Cover Art + Title + Artist + Album + Actions (Vertically Centered) */}
               <div className="my-auto flex flex-col justify-center shrink-0 py-2 w-full">
@@ -745,7 +752,12 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.18, ease: 'easeOut' }}
-              className="w-full flex-1 flex flex-col justify-between h-full"
+              onPointerDown={(e) => {
+                if (!isListenerPage && activeTab === 'player' && !(e.target as HTMLElement).closest('button, [role="button"], input, a, [data-no-drag]')) {
+                  dragControls.start(e);
+                }
+              }}
+              className={`w-full flex-1 flex flex-col justify-between h-full ${!isListenerPage ? 'touch-pan-x' : ''}`}
             >
               <div className="w-full flex-1 flex items-center justify-center min-h-0 overflow-hidden mb-2 mt-2">
                 <div className="h-full max-h-[42vh] aspect-square flex items-center justify-center">
