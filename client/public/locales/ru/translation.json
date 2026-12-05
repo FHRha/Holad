@@ -332,12 +332,13 @@
     "prebuffer_offset_desc": "За сколько секунд до окончания трека начинать предзагрузку",
     "discord_status_desc": "Отображение текущего трека в статусе профиля Discord",
     "discord_client_id_placeholder": "1565974937347301436 (По умолчанию / Holad)",
-    "discord_client_id_help": "По умолчанию используется общий Client ID. Чтобы в Discord отображалось «Слушает Holad», создайте приложение «Holad» на discord.com/developers/applications и вставьте его Application ID.",
+    "discord_client_id_help": "Официальная интеграция Holad уже подключена по умолчанию. При необходимости вы можете указать свой Application ID из discord.com/developers/applications, чтобы настроить отображение статуса.",
     "library_cache_fts5_desc": "Быстрый серверный SQLite-кэш с полнотекстовым поиском FTS5",
     "audio_output_device": "Устройство вывода звука",
     "audio_output_device_desc": "Выбор устройства воспроизведения",
     "audio_output_default": "По умолчанию (система)",
-    "default": "по умолчанию"
+    "default": "по умолчанию",
+    "profile_default_name": "Профиль {{slot}}"
   },
   "topbar": {
     "search": "Поиск...",
@@ -443,7 +444,9 @@
     "repeat_one": "Повтор одного",
     "retry_search": "Повторить поиск",
     "rewind": "Перемотать назад",
-    "shuffle": "В случайном порядке"
+    "shuffle": "В случайном порядке",
+    "lyrics_provider": "Источник: ваш сервер",
+    "unknown_album": "Неизвестный альбом"
   },
   "views": {
     "loading_albums": "Загрузка альбомов...",
@@ -921,7 +924,8 @@
     "checking": "Проверка обновлений...",
     "check_failed": "Не удалось проверить обновления",
     "up_to_date": "У вас установлена последняя версия!",
-    "prerelease_badge": "Тестовая версия (Pre-release)"
+    "prerelease_badge": "Тестовая версия (Pre-release)",
+    "relogin_notice": "После обновления может потребоваться повторный вход в аккаунт — просто авторизуйтесь заново."
   },
   "demo": {
     "badge": "Демо-режим Holad",

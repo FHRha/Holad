@@ -1,6 +1,5 @@
 import type { StateCreator } from 'zustand';
 import type { PlayerState } from '../playerStore';
-import { isMobilePlatform } from '../../utils/platform';
 import { useHoladStore } from '../holadStore';
 import { flushPendingQueueSync } from './queueSlice';
 import { isClientOffline } from '../../utils/networkStatus';
@@ -38,7 +37,7 @@ export const createPlaybackSlice: StateCreator<
   isPlaying: false,
   volume: 0.5,
   mobileVolume: 1.0,
-  volumeMultiplier: isMobilePlatform() ? 1.0 : 0.5,
+  volumeMultiplier: 1.0,
   initialPosition: 0,
   repeatMode: 'none',
   playbackRate: 1,
