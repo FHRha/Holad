@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { 
   ChevronDown, MoreHorizontal, Heart, 
   Bookmark, Music, Info, MessageSquareQuote, Ban,
@@ -41,7 +42,7 @@ type TabType = typeof TAB_ORDER[number];
 
 function FoldLyricsTeaser({ currentTrack, onOpenLyrics }: { currentTrack: any; onOpenLyrics: () => void }) {
   const { t } = useTranslation();
-  const { audioElement } = useAudioStore();
+  const audioElement = useAudioStore(s => s.audioElement);
   const { lyricsText, lrcLines, loadingLyrics, activeLyricIndexRef, lyricsContainerRef } = useLyricsSync(currentTrack, audioElement, true);
   const [activeIdx, setActiveIdx] = useState(0);
 
@@ -164,8 +165,40 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
     role, likedTrackIds, toggleTrackLike, excludedTrackIds, excludedAlbumIds, excludedFingerprints, toggleTrackExclude, isShuffle, toggleShuffle, 
     repeatMode, cycleRepeatMode, playbackRate, cyclePlaybackRate, 
     sleepTimer
-  } = usePlayerStore();
-  const { progress, buffered, duration, isSeeking, handleSeekChange, handleSeekEnd } = useAudioStore();
+  } = usePlayerStore(
+    useShallow(s => ({
+      queue: s.queue,
+      currentIndex: s.currentIndex,
+      isPlaying: s.isPlaying,
+      setIsPlaying: s.setIsPlaying,
+      nextTrack: s.nextTrack,
+      prevTrack: s.prevTrack,
+      role: s.role,
+      likedTrackIds: s.likedTrackIds,
+      toggleTrackLike: s.toggleTrackLike,
+      excludedTrackIds: s.excludedTrackIds,
+      excludedAlbumIds: s.excludedAlbumIds,
+      excludedFingerprints: s.excludedFingerprints,
+      toggleTrackExclude: s.toggleTrackExclude,
+      isShuffle: s.isShuffle,
+      toggleShuffle: s.toggleShuffle,
+      repeatMode: s.repeatMode,
+      cycleRepeatMode: s.cycleRepeatMode,
+      playbackRate: s.playbackRate,
+      cyclePlaybackRate: s.cyclePlaybackRate,
+      sleepTimer: s.sleepTimer,
+    }))
+  );
+  const { progress, buffered, duration, isSeeking, handleSeekChange, handleSeekEnd } = useAudioStore(
+    useShallow(s => ({
+      progress: s.progress,
+      buffered: s.buffered,
+      duration: s.duration,
+      isSeeking: s.isSeeking,
+      handleSeekChange: s.handleSeekChange,
+      handleSeekEnd: s.handleSeekEnd,
+    }))
+  );
   const { openMenu } = useContextMenuStore();
   
   const isConnected = useHoladStore(s => s.roomId !== null);

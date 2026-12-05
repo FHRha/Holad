@@ -17,6 +17,7 @@ import {
   setIsApplyingRemoteState as setSyncApplyingRemoteState,
   getCurrentPositionMs,
 } from '../connect';
+import { pushActivePlaybackSnapshot } from '../connect/playbackSyncService';
 import type { PlaybackSnapshot, HoladDevice, HoladAuthErrorPayload } from '../connect/types';
 
 export type { HoladDevice };
@@ -134,6 +135,18 @@ export const useHoladStore = create<HoladState>((set, get) => {
   let hasRequestedHistory = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAttemptedRoomId: string | null = null;
+  let onlineListenerAttached = false;
+
+  const ensureOnlineListener = () => {
+    if (onlineListenerAttached || typeof window === 'undefined') return;
+    onlineListenerAttached = true;
+    window.addEventListener('online', () => {
+      const state = get();
+      if (lastAttemptedRoomId && (state.connectionStatus === 'error' || state.connectionStatus === 'disconnected')) {
+        state.refreshDevices();
+      }
+    });
+  };
 
   const deviceId = generateDeviceId();
   const deviceName = getDeviceName();
@@ -164,6 +177,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
       if (!normalizedRoom) return;
 
       lastAttemptedRoomId = normalizedRoom;
+      ensureOnlineListener();
 
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -303,6 +317,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
+        lastAttemptedRoomId = null;
         set({ connectionStatus: 'error', connectError: message, reconnectAttempts: MAX_RECONNECT_ATTEMPTS });
         get().disconnect(true);
       });
@@ -339,6 +354,17 @@ export const useHoladStore = create<HoladState>((set, get) => {
               const targetTime = (audioStore.progress / 100) * duration;
               playerStore.setInitialPosition(targetTime * 1000);
             }
+          }
+        } else if (newActive === deviceId && previousActive === null && !get().isApplyingRemoteState) {
+          const currentSnapshot = get().snapshot;
+          const playerStore = usePlayerStore.getState();
+          if (
+            currentSnapshot &&
+            (!Array.isArray(currentSnapshot.queue) || currentSnapshot.queue.length === 0) &&
+            playerStore.isSessionHydrated &&
+            playerStore.queue.length > 0
+          ) {
+            pushActivePlaybackSnapshot(socket, get().roomId || normalizedRoom, deviceId, get().lastPausedAt);
           }
         } else if (newActive !== deviceId) {
           const snapshot = get().snapshot;
@@ -479,6 +505,9 @@ export const useHoladStore = create<HoladState>((set, get) => {
           if (!playerStore.isSessionHydrated) {
             playerStore.setIsSessionHydrated(true);
           }
+          if (effectiveActive === myDeviceId && socket) {
+            pushActivePlaybackSnapshot(socket, snapshot.roomId || get().roomId || normalizedRoom, myDeviceId, get().lastPausedAt);
+          }
           setTimeout(() => {
             setSyncApplyingRemoteState(false);
             set({ isApplyingRemoteState: false });
@@ -493,12 +522,11 @@ export const useHoladStore = create<HoladState>((set, get) => {
         };
 
         if (isPassive) {
-          const wasHydrated = playerStore.isSessionHydrated;
           usePlayerStore.setState({
             queue: mappedQueue,
             originalQueue: mappedQueue,
             currentIndex: targetIndex,
-            isPlaying: wasHydrated ? snapshot.isPlaying : false,
+            isPlaying: snapshot.isPlaying,
             isSessionHydrated: true,
             ...snapshotExtra,
           });
@@ -726,6 +754,9 @@ export const useHoladStore = create<HoladState>((set, get) => {
       const currentStatus = get().connectionStatus;
       const currentError = get().connectError;
       const preserveError = keepError || currentStatus === 'error';
+      if (!keepError && currentStatus !== 'error') {
+        lastAttemptedRoomId = null;
+      }
 
       set({
         socket: null,

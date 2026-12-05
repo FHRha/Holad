@@ -226,14 +226,46 @@ export function handleRemoteCommand(
         }
         break;
       }
-      case 'setQueue':
-        usePlayerStore.setState({ 
-          queue: command.payload.queue, 
-          originalQueue: command.payload.queue,
-          currentIndex: command.payload.currentIndex,
-          playActionId: usePlayerStore.getState().playActionId + 1
+      case 'setQueue': {
+        const nextQueue = Array.isArray(command.payload?.queue) ? command.payload.queue : [];
+        const nextIndex = typeof command.payload?.currentIndex === 'number' ? command.payload.currentIndex : 0;
+        const now = Date.now();
+        const prev = usePlayerStore.getState();
+        usePlayerStore.setState({
+          queue: nextQueue,
+          originalQueue: nextQueue,
+          currentIndex: nextIndex,
+          initialPosition: 0,
+          playbackUpdatedAt: now,
+          playActionId: prev.playActionId + 1,
+        });
+        const updated = usePlayerStore.getState();
+        syncQueueToServer(
+          updated.queue,
+          updated.currentIndex,
+          updated.queueVersion || '',
+          now,
+          updated
+        );
+        const track = updated.queue[updated.currentIndex];
+        socket?.emit('holad_updateSnapshot', {
+          roomId: roomId || undefined,
+          trackId: track?.id ?? null,
+          currentIndex: updated.currentIndex,
+          queue: updated.queue.map(t => ({
+            id: t.id,
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            duration: t.duration,
+            coverArt: t.coverArt,
+          })),
+          positionMs: 0,
+          isPlaying: updated.isPlaying,
+          queueVersion: updated.queueVersion || '',
         });
         break;
+      }
       case 'setVolume':
         if (typeof command.payload === 'number') {
           store.setVolume(command.payload);
@@ -282,11 +314,22 @@ export function handleRemoteCommand(
         });
         break;
       }
-      case 'setTrack':
-        if (typeof command.payload === 'number') {
-          store.setCurrentIndex(command.payload);
+      case 'setTrack': {
+        if (typeof command.payload === 'number' && command.payload >= 0) {
+          store.playTrack(command.payload);
+          const updated = usePlayerStore.getState();
+          const track = updated.queue[updated.currentIndex];
+          socket?.emit('holad_updateSnapshot', {
+            roomId: roomId || undefined,
+            trackId: track?.id ?? null,
+            currentIndex: updated.currentIndex,
+            positionMs: 0,
+            isPlaying: updated.isPlaying,
+            queueVersion: updated.queueVersion || '',
+          });
         }
         break;
+      }
     }
   }
 }

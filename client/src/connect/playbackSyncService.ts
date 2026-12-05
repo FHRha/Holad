@@ -142,6 +142,67 @@ export function cleanupPlaybackSubscriptions(): void {
 }
 
 /**
+ * Pushes the active master's current playback state and compact queue to the room SSOT.
+ */
+export function pushActivePlaybackSnapshot(
+  socket: Socket | null,
+  roomId: string | null,
+  deviceId: string,
+  lastPausedAt: number | null = null,
+  overridePositionMs?: number
+): void {
+  if (!socket || !roomId) return;
+  const state = usePlayerStore.getState();
+  const positionMs = typeof overridePositionMs === 'number'
+    ? overridePositionMs
+    : (state.initialPosition && state.initialPosition > 0
+        ? Math.round(state.initialPosition)
+        : getCurrentPositionMs(state));
+  const currentTrack = state.queue?.[state.currentIndex];
+
+  const compactQueue: TrackCompact[] = (state.queue || []).map(t => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    duration: t.duration,
+    coverArt: t.coverArt,
+  }));
+
+  const patch: Partial<PlaybackSnapshot> = {
+    roomId,
+    trackId: currentTrack?.id ?? null,
+    currentIndex: state.currentIndex,
+    queue: compactQueue,
+    positionMs,
+    isPlaying: state.isPlaying,
+    playbackRate: state.playbackRate || 1,
+    isShuffle: state.isShuffle,
+    repeatMode: state.repeatMode,
+    queueVersion: state.queueVersion || '',
+  };
+
+  socket.emit('holad_updateSnapshot', patch);
+
+  socket.emit('holad_updateState', {
+    roomId,
+    deviceId,
+    isPlaying: state.isPlaying,
+    currentIndex: state.currentIndex,
+    queue: state.queue,
+    currentTime: positionMs / 1000,
+    positionMs,
+    playbackRate: state.playbackRate || 1,
+    isShuffle: state.isShuffle,
+    repeatMode: state.repeatMode,
+    queueVersion: state.queueVersion || '',
+    accentColor: useSettingsStore.getState().accentColor,
+    customColors: useSettingsStore.getState().customColors,
+    lastPausedAt: !state.isPlaying ? (lastPausedAt || Date.now()) : null,
+  });
+}
+
+/**
  * Subscribes to local player and settings store changes.
  * Propagates local state changes to connected Holad room peers when this device
  * is the active master, or forwards remote control commands when another device is active.
@@ -177,56 +238,21 @@ export function setupPlaybackSubscriptions(): void {
       const shuffleChanged = state.isShuffle !== prevState?.isShuffle;
       const repeatChanged = state.repeatMode !== prevState?.repeatMode;
       const queueVersionChanged = state.queueVersion !== prevState?.queueVersion;
+      const justHydratedWithEmptyServer =
+        !prevState?.isSessionHydrated &&
+        state.isSessionHydrated &&
+        state.queue.length > 0 &&
+        (!holad.snapshot || !Array.isArray(holad.snapshot.queue) || holad.snapshot.queue.length === 0);
 
-      if (isPlayingChanged || indexChanged || queueChanged || rateChanged || shuffleChanged || repeatChanged || queueVersionChanged) {
+      if (isPlayingChanged || indexChanged || queueChanged || rateChanged || shuffleChanged || repeatChanged || queueVersionChanged || justHydratedWithEmptyServer) {
         const prevTrackId = prevState?.queue?.[prevState?.currentIndex]?.id;
         const nextTrackId = state.queue?.[state.currentIndex]?.id;
         const trackChanged = indexChanged || (prevTrackId !== nextTrackId);
         // On track/index change, engine.getCurrentTime() may still hold the previous track's position
         // before the engine finishes loading the new track; use initialPosition (in ms, 0 on skip).
         const positionMs = trackChanged ? Math.round(state.initialPosition || 0) : getCurrentPositionMs(state);
-        const currentTrack = state.queue[state.currentIndex];
 
-        const compactQueue: TrackCompact[] = (state.queue || []).map(t => ({
-          id: t.id,
-          title: t.title,
-          artist: t.artist,
-          album: t.album,
-          duration: t.duration,
-          coverArt: t.coverArt,
-        }));
-
-        const patch: Partial<PlaybackSnapshot> = {
-          roomId,
-          trackId: currentTrack?.id ?? null,
-          currentIndex: state.currentIndex,
-          queue: compactQueue,
-          positionMs,
-          isPlaying: state.isPlaying,
-          playbackRate: state.playbackRate || 1,
-          isShuffle: state.isShuffle,
-          repeatMode: state.repeatMode,
-          queueVersion: state.queueVersion || '',
-        };
-
-        currentSocket.emit('holad_updateSnapshot', patch);
-
-        currentSocket.emit('holad_updateState', {
-          roomId,
-          deviceId: currentDeviceId,
-          isPlaying: state.isPlaying,
-          currentIndex: state.currentIndex,
-          queue: state.queue,
-          currentTime: positionMs / 1000,
-          positionMs,
-          playbackRate: state.playbackRate || 1,
-          isShuffle: state.isShuffle,
-          repeatMode: state.repeatMode,
-          queueVersion: state.queueVersion || '',
-          accentColor: useSettingsStore.getState().accentColor,
-          customColors: useSettingsStore.getState().customColors,
-          lastPausedAt: !state.isPlaying ? (holad.lastPausedAt || Date.now()) : null,
-        });
+        pushActivePlaybackSnapshot(currentSocket, roomId, currentDeviceId, holad.lastPausedAt, positionMs);
       }
     } else if (currentActive) {
       // 2. PASSIVE DEVICE (another device is active)

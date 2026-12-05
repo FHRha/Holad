@@ -5,8 +5,10 @@ import { fetchRandomTracks, getCoverArtUrl } from '../api/subsonic';
 import { isOffline } from '../utils/networkStatus';
 import { getOfflineTracks } from '../store/downloadStore';
 import { isTrackExcluded } from '../utils/trackFingerprint';
+import { useIsActiveDevice } from './useIsActiveDevice';
 
 export function useAutoDj() {
+  const isActiveDevice = useIsActiveDevice();
   const {
     queue,
     currentIndex,
@@ -26,6 +28,7 @@ export function useAutoDj() {
       // Collision resolution: If repeat is active and user preference is pause_on_repeat,
       // allow the playlist/album to loop smoothly instead of infinitely appending tracks
       if (
+        !isActiveDevice ||
         !isAutoDjEnabled ||
         (autoDjRepeatBehavior === 'pause_on_repeat' && repeatMode !== 'none') ||
         queue.length === 0 ||
@@ -107,6 +110,7 @@ export function useAutoDj() {
     };
     checkAutoDj();
   }, [
+    isActiveDevice,
     currentIndex,
     isAutoDjEnabled,
     queue.length,

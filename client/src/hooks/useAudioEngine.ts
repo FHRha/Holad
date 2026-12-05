@@ -95,7 +95,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   const isHoladConnected = useHoladStore(s => s.roomId !== null);
   const isActiveDevice = useIsActiveDevice();
 
-  const { src: audioSrc, trackId: srcTrackId, isLoading: srcLoading, isAvailable } = useTrackSource(currentTrack);
+  const { src: audioSrc, trackId: srcTrackId, isLoading: srcLoading, isAvailable } = useTrackSource(isActiveDevice && !isSpeakerDj ? currentTrack : null);
 
   const audioBackend = useSettingsStore(s => s.audioBackend);
   const [activeIndex, setActiveIndex] = useState<0 | 1>(0);
@@ -497,37 +497,41 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     if (!currentTrack) return;
 
     const isNativeAudio = isTauri() && audioBackend !== 'web';
-    let effectiveAudioSrc = audioSrc;
-    let effectiveIsAvailable = isAvailable;
+    const isPassiveAudio = !isActiveDevice || isSpeakerDj;
+    let effectiveAudioSrc = isPassiveAudio ? '' : audioSrc;
+    let effectiveIsAvailable = isPassiveAudio ? true : isAvailable;
 
-    if (srcLoading || srcTrackId !== currentTrack.id) {
-      const hasLocalDownload = Boolean(useDownloadStore.getState().downloads[currentTrack.id]?.path);
-      if (isNativeAudio && !hasLocalDownload && !isOffline()) {
-        effectiveAudioSrc = getStreamUrl(currentTrack.id);
-        effectiveIsAvailable = true;
-      } else {
+    if (!isPassiveAudio) {
+      if (srcLoading || srcTrackId !== currentTrack.id) {
+        const hasLocalDownload = Boolean(useDownloadStore.getState().downloads[currentTrack.id]?.path);
+        if (isNativeAudio && !hasLocalDownload && !isOffline()) {
+          effectiveAudioSrc = getStreamUrl(currentTrack.id);
+          effectiveIsAvailable = true;
+        } else {
+          if (prevTrackIdRef.current !== currentTrack.id) {
+            engineRef.current.pause();
+          }
+          return;
+        }
+      }
+
+      // oxlint-disable-next-line
+      if (!effectiveIsAvailable) {
+        setIsPlaying(false);
+        engineRef.current.pause();
+        console.warn('This track is not available offline');
+        return;
+      }
+      if (!effectiveAudioSrc) {
         if (prevTrackIdRef.current !== currentTrack.id) {
           engineRef.current.pause();
         }
         return;
       }
     }
-
-    // oxlint-disable-next-line
-    if (!effectiveIsAvailable) {
-      setIsPlaying(false);
-      engineRef.current.pause();
-      console.warn('This track is not available offline');
-      return;
-    }
-    if (!effectiveAudioSrc) {
-      if (prevTrackIdRef.current !== currentTrack.id) {
-        engineRef.current.pause();
-      }
-      return;
-    }
     
-    const didDeviceBecomeActive = isActiveDevice && !prevActiveDeviceRef.current;
+    const wasActiveDevice = prevActiveDeviceRef.current;
+    const didDeviceBecomeActive = isActiveDevice && !wasActiveDevice;
     prevActiveDeviceRef.current = isActiveDevice;
     
     if (prevTrackIdRef.current === currentTrack.id && !didDeviceBecomeActive) return;
@@ -542,10 +546,12 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       if (isTauri() && audioBackend !== 'web') {
         loadedNativeTrackIdRef.current = currentTrack.id;
       }
-      scheduleIdle(() => {
-        preloadTrackAssets(currentTrack, [120, 300]).catch(() => {});
-        preloadUpcomingTrack();
-      });
+      if (isActiveDevice) {
+        scheduleIdle(() => {
+          preloadTrackAssets(currentTrack, [120, 300]).catch(() => {});
+          preloadUpcomingTrack();
+        });
+      }
       const engDur = engineRef.current.getDuration();
       if (engDur > 0 && isFinite(engDur)) {
         useAudioStore.getState().setDuration(engDur);
@@ -557,7 +563,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     const isAutoSkip = crossfadeTriggeredRef.current === prevTrackIdRef.current;
     crossfadeTriggeredRef.current = null;
     prevTrackIdRef.current = currentTrack.id;
-    scheduleIdle(() => { preloadTrackAssets(currentTrack, [120, 300]).catch(() => {}); });
+    if (isActiveDevice) {
+      scheduleIdle(() => { preloadTrackAssets(currentTrack, [120, 300]).catch(() => {}); });
+    }
 
     const isPlayingStore = usePlayerStore.getState().isPlaying;
     const isCrossfade = effectiveSettings.isCrossfadeEnabled;
@@ -670,7 +678,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
       // On passive clients or in speaker_dj mode, ensure decks remain paused and do NOT load audio
       if (!isActiveDevice || isSpeakerDj) {
-        engineRef.current.pause();
+        if (wasActiveDevice || prevIsPlayingRef.current || engineRef.current.getState() === 'playing') {
+          engineRef.current.pause();
+        }
         return;
       }
 

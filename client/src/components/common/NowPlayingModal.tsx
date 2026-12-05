@@ -95,22 +95,20 @@ export default function NowPlayingModal() {
 
   const desktopOnClose = role === 'listener' ? undefined : handleClose;
 
-  const content = (
-    <>
-      {!isMobile ? (
-        shouldRenderDesktop && (
-          <FullScreenPlayerUI 
-            onClose={desktopOnClose} 
-            isClosing={isDesktopClosing} 
-          />
-        )
-      ) : (
-        <AnimatePresence>
-          {showPlayer && <MobilePlayerUI key="mobile-fullscreen-player" onClose={handleClose} />}
-        </AnimatePresence>
-      )}
-    </>
+  if (!isMobile) {
+    return shouldRenderDesktop ? (
+      <FullScreenPlayerUI
+        onClose={desktopOnClose}
+        isClosing={isDesktopClosing}
+      />
+    ) : null;
+  }
+
+  const mobileContent = (
+    <AnimatePresence>
+      {showPlayer && <MobilePlayerUI key="mobile-fullscreen-player" onClose={handleClose} />}
+    </AnimatePresence>
   );
 
-  return typeof document !== 'undefined' ? createPortal(content, document.body) : null;
+  return typeof document !== 'undefined' ? createPortal(mobileContent, document.body) : null;
 }

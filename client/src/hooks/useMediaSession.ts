@@ -59,6 +59,8 @@ export function useMediaSession() {
   const nextTrack = usePlayerStore(state => state.nextTrack);
   const prevTrack = usePlayerStore(state => state.prevTrack);
   const audioBackend = useSettingsStore(state => state.audioBackend);
+  const isActiveDevice = useIsActiveDevice();
+  const isWindowVisible = useWindowVisibility();
   const metadataTrackIdRef = useRef<string | null>(null);
   const metadataDurationRef = useRef<number>(0);
   const prevMetadataPlayingRef = useRef<boolean>(false);
@@ -121,7 +123,7 @@ export function useMediaSession() {
           position: safePosition,
           playbackRate: safeRate,
           isStreaming: isTrackStreaming(activeTrack),
-          manageAudioFocus: useSettingsStore.getState().audioBackend !== 'web'
+          manageAudioFocus: isActiveDevice && useSettingsStore.getState().audioBackend !== 'web'
         }).catch((err) => {
           console.warn('[MediaSession] plugin:mediaSession|setPlaybackState failed:', err);
         });
@@ -405,9 +407,6 @@ export function useMediaSession() {
 
 
 
-  const isActiveDevice = useIsActiveDevice();
-  const isWindowVisible = useWindowVisibility();
-
   useEffect(() => {
     // Only report 'playing' if this device is the active audio engine, or if it is currently visible
     // When minimized/in tray on a remote device, always report 'paused' so wallpapers and SMTC stay idle
@@ -428,7 +427,7 @@ export function useMediaSession() {
         position,
         playbackRate: effectiveRate,
         isStreaming: isTrackStreaming(currentTrack),
-        manageAudioFocus: useSettingsStore.getState().audioBackend !== 'web'
+        manageAudioFocus: isActiveDevice && useSettingsStore.getState().audioBackend !== 'web'
       }).catch((err) => {
         console.warn('[MediaSession] plugin:mediaSession|setPlaybackState failed:', err);
       });
@@ -445,7 +444,7 @@ export function useMediaSession() {
       navigator.mediaSession.playbackState = state;
     }
 
-    if (currentTrack && (isActiveDevice || isWindowVisible)) {
+    if (currentTrack && (isActiveDevice || (isWindowVisible && !isTauriMobile()))) {
       const audioState = useAudioStore.getState();
       const duration = audioState.duration || currentTrack.duration || 0;
       if (duration > 0) {
@@ -475,6 +474,8 @@ export function useMediaSession() {
       if (state.isSeeking) return;
       // Do not emit OS media session position updates if we are just a remote control and minimized/in tray
       if (!isActiveDevice && !getIsWindowVisible()) return;
+      // On Tauri mobile, do not spam plugin:mediaSession|setPlaybackState every 1000ms when acting as a passive remote
+      if (isTauriMobile() && !isActiveDevice) return;
 
       const duration = state.duration || currentTrack.duration || 0;
       if (duration <= 0) return;
