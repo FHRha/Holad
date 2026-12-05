@@ -4,6 +4,7 @@ import { useAudioStore } from '../store/audioStore';
 import { useDownloadStore } from '../store/downloadStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useIsActiveDevice } from './useIsActiveDevice';
+import { useHoladStore } from '../store/holadStore';
 import { useWindowVisibility, getIsWindowVisible } from './useWindowVisibility';
 import { getCoverArtUrl } from '../api/subsonic';
 import { getAudioEngine } from '../audio/AudioEngine';
@@ -252,6 +253,15 @@ export function useMediaSession() {
 
     const handleAction = (payload: { action: string; seekTime?: number }) => {
       if (!payload || !payload.action) return;
+
+      // Passive mobile remotes do not own an active MediaSession; ignore any teardown/stop
+      // events (e.g. from plugin:mediaSession|stop) so they never send remote pause to Desktop.
+      if (isTauriMobile()) {
+        const holad = useHoladStore.getState();
+        const isLocalActive = holad.roomId === null || holad.activeDeviceId === null || holad.activeDeviceId === holad.deviceId;
+        if (!isLocalActive) return;
+      }
+
       const action = String(payload.action).trim().toLowerCase();
       if (!action) return;
 
