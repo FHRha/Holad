@@ -224,6 +224,10 @@ export function handleRemoteCommand(
         if (engine) {
           engine.seek(targetMs / 1000);
         }
+        socket?.emit('holad_updateSnapshot', {
+          roomId: roomId || undefined,
+          positionMs: Math.max(0, Math.round(targetMs)),
+        });
         break;
       }
       case 'setQueue': {

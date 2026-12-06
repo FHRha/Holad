@@ -134,7 +134,17 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
       if (isDeviceActive) {
         engine.seek(targetTime);
       } else {
-        useHoladStore.getState().sendRemoteCommand('seek', targetTime * 1000);
+        const holadState = useHoladStore.getState();
+        if (holadState.snapshot) {
+          useHoladStore.setState({
+            snapshot: {
+              ...holadState.snapshot,
+              positionMs: Math.round(targetTime * 1000),
+              timestamp: Date.now() - (holadState.clientOffset || 0),
+            },
+          });
+        }
+        holadState.sendRemoteCommand('seek', targetTime * 1000);
       }
 
       try {

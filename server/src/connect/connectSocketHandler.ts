@@ -423,24 +423,68 @@ export function registerConnectSocketHandlers(
       }
     }
 
-    if (command?.type === 'play') {
+    const explicitTakeoverCommands = new Set(['play', 'next', 'prev', 'previous', 'setTrack', 'setQueue']);
+    if (command?.type && explicitTakeoverCommands.has(command.type)) {
       const room = roomManager.getRoom(normalizedRoom);
       if (room && room.activeDeviceId && room.activeDeviceId !== data.deviceId) {
         const isActiveOnline = room.devices.some(d => d.id === room.activeDeviceId);
-        const isActiveInGrace = roomManager.hasGraceTimer(normalizedRoom, room.activeDeviceId);
-        if (!isActiveOnline && !isActiveInGrace) {
+        if (!isActiveOnline) {
           const updatedRoom = roomManager.transferPlayback(normalizedRoom, data.deviceId);
           if (updatedRoom) {
-            updatedRoom.snapshot.isPlaying = true;
-            updatedRoom.snapshot.timestamp = Date.now();
-            updatedRoom.snapshot.version++;
-            if (updatedRoom.cachedState) {
-              updatedRoom.cachedState.isPlaying = true;
-              updatedRoom.cachedState.lastPausedAt = null;
+            const snap = updatedRoom.snapshot;
+            if (command.type === 'play') {
+              snap.isPlaying = true;
+            } else if (command.type === 'next' && snap.queue.length > 0) {
+              let nextIdx = snap.currentIndex + 1;
+              if (nextIdx >= snap.queue.length && snap.repeatMode === 'all') {
+                nextIdx = 0;
+              }
+              if (nextIdx >= 0 && nextIdx < snap.queue.length) {
+                snap.currentIndex = nextIdx;
+                snap.trackId = snap.queue[nextIdx]?.id ?? null;
+                snap.positionMs = 0;
+                snap.isPlaying = true;
+              }
+            } else if ((command.type === 'prev' || command.type === 'previous') && snap.queue.length > 0) {
+              const prevIdx = snap.currentIndex > 0 ? snap.currentIndex - 1 : 0;
+              snap.currentIndex = prevIdx;
+              snap.trackId = snap.queue[prevIdx]?.id ?? null;
+              snap.positionMs = 0;
+              snap.isPlaying = true;
+            } else if (command.type === 'setTrack' && typeof command.payload === 'number') {
+              const idx = command.payload;
+              if (idx >= 0 && idx < snap.queue.length) {
+                snap.currentIndex = idx;
+                snap.trackId = snap.queue[idx]?.id ?? null;
+                snap.positionMs = 0;
+                snap.isPlaying = true;
+              }
+            } else if (command.type === 'setQueue' && Array.isArray(command.payload?.queue)) {
+              const nextQueue = command.payload.queue;
+              const nextIdx = typeof command.payload?.currentIndex === 'number'
+                ? Math.max(0, Math.min(command.payload.currentIndex, Math.max(0, nextQueue.length - 1)))
+                : 0;
+              snap.queue = nextQueue;
+              snap.currentIndex = nextIdx;
+              snap.trackId = nextQueue[nextIdx]?.id ?? null;
+              snap.positionMs = 0;
+              snap.isPlaying = true;
             }
+            snap.timestamp = Date.now();
+            snap.version++;
+            if (updatedRoom.cachedState) {
+              updatedRoom.cachedState.isPlaying = snap.isPlaying;
+              updatedRoom.cachedState.currentIndex = snap.currentIndex;
+              updatedRoom.cachedState.trackId = snap.trackId;
+              updatedRoom.cachedState.positionMs = snap.positionMs;
+              updatedRoom.cachedState.currentTime = snap.positionMs / 1000;
+              updatedRoom.cachedState.queue = snap.queue;
+              updatedRoom.cachedState.lastPausedAt = snap.isPlaying ? null : (updatedRoom.cachedState.lastPausedAt || Date.now());
+            }
+            roomManager.scheduleSavePlaybackState(normalizedRoom);
             const devicesPayload = { devices: updatedRoom.devices, activeDeviceId: updatedRoom.activeDeviceId };
             io.to(`holad_${normalizedRoom}`).emit('holad_devices', devicesPayload);
-            io.to(`holad_${normalizedRoom}`).emit('holad_syncState', updatedRoom.snapshot);
+            io.to(`holad_${normalizedRoom}`).emit('holad_syncState', snap);
             return;
           }
         }

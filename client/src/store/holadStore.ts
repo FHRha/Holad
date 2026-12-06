@@ -136,6 +136,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAttemptedRoomId: string | null = null;
   let onlineListenerAttached = false;
+  let lastExplicitRemotePlayAt = 0;
 
   const ensureOnlineListener = () => {
     if (onlineListenerAttached || typeof window === 'undefined') return;
@@ -581,15 +582,21 @@ export const useHoladStore = create<HoladState>((set, get) => {
             typeof playerStore.playbackUpdatedAt === 'number' &&
             (Date.now() - playerStore.playbackUpdatedAt) < 2000;
           const becameActive = currentActive !== effectiveActive && effectiveActive === myDeviceId;
+          const hasRecentExplicitRemotePlay = (Date.now() - lastExplicitRemotePlayAt) < 5000;
+          const isExplicitTakeoverPlay = becameActive && snapshot.isPlaying && hasRecentExplicitRemotePlay;
+          if (isExplicitTakeoverPlay) {
+            lastExplicitRemotePlayAt = 0;
+          }
           const shouldGuardAutoPlay =
             (becameActive || !playerStore.isSessionHydrated) &&
             !playerStore.isPlaying &&
+            !isExplicitTakeoverPlay &&
             (playerStore.playActionId === 0 || becameActive);
           const nextIsPlaying = shouldGuardAutoPlay
             ? false
             : (!playerStore.isSessionHydrated
                 ? (playerStore.playActionId > 0 ? playerStore.isPlaying : false)
-                : (becameActive ? playerStore.isPlaying : snapshot.isPlaying));
+                : (becameActive ? (isExplicitTakeoverPlay ? snapshot.isPlaying : playerStore.isPlaying) : snapshot.isPlaying));
           const protectActivePosition =
             playerStore.isSessionHydrated &&
             !becameActive &&
@@ -627,6 +634,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
               isPlaying: nextIsPlaying,
               initialPosition: currentPosMs,
               isSessionHydrated: true,
+              ...(isExplicitTakeoverPlay ? { playActionId: playerStore.playActionId + 1 } : {}),
               ...snapshotExtra,
             });
           }
@@ -793,6 +801,16 @@ export const useHoladStore = create<HoladState>((set, get) => {
     },
 
     sendRemoteCommand: (type: string, payload?: any) => {
+      if (
+        type === 'play' ||
+        type === 'next' ||
+        type === 'prev' ||
+        type === 'previous' ||
+        type === 'setTrack' ||
+        type === 'setQueue'
+      ) {
+        lastExplicitRemotePlayAt = Date.now();
+      }
       const currentSocket = get().socket || socket;
       if (currentSocket) {
         currentSocket.emit('holad_remoteCommand', { type, payload });

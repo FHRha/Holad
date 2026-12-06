@@ -266,26 +266,15 @@ export function setupPlaybackSubscriptions(): void {
       const rateChanged = state.playbackRate !== prevState?.playbackRate;
 
       if (shuffleChanged) {
-        currentSocket.emit('holad_remoteCommand', {
-          type: 'shuffle',
-          payload: state.isShuffle,
-        });
+        holad.sendRemoteCommand('shuffle', state.isShuffle);
       } else if (queueChanged) {
-        currentSocket.emit('holad_remoteCommand', {
-          type: 'setQueue',
-          payload: { queue: state.queue, currentIndex: state.currentIndex },
-        });
+        holad.sendRemoteCommand('setQueue', { queue: state.queue, currentIndex: state.currentIndex });
       } else if (indexChanged && state.currentIndex >= 0) {
-        currentSocket.emit('holad_remoteCommand', {
-          type: 'setTrack',
-          payload: state.currentIndex,
-        });
+        holad.sendRemoteCommand('setTrack', state.currentIndex);
       }
 
       if (isPlayingChanged) {
-        currentSocket.emit('holad_remoteCommand', {
-          type: state.isPlaying ? 'play' : 'pause',
-        });
+        holad.sendRemoteCommand(state.isPlaying ? 'play' : 'pause');
       }
 
       if (repeatChanged) {
