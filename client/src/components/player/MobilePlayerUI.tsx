@@ -354,34 +354,41 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
     let animationFrameId: number;
     const updateTime = () => {
       const engine = getAudioEngine();
-      let t = 0;
+      const audioState = useAudioStore.getState();
+      const curProgress = audioState.progress;
+      const curDuration = audioState.duration || duration || 0;
       const engDur = engine.getDuration();
       const state = useHoladStore.getState();
-      const isActiveDevice = !state.roomId || state.activeDeviceId === state.deviceId;
+      const isActiveDevice = !state.roomId || state.activeDeviceId === null || state.activeDeviceId === state.deviceId;
+      let t = 0;
       if (engDur > 0 && isActiveDevice) {
         t = engine.getCurrentTime();
       } else {
-        t = (progress / 100) * (duration || 0);
+        t = (curProgress / 100) * curDuration;
       }
       
       if (timeTextRef.current) {
-        if (!useAudioStore.getState().isSeeking) {
+        if (!audioState.isSeeking) {
           timeTextRef.current.textContent = formatTime(t);
         } else {
-          timeTextRef.current.textContent = formatTime((useAudioStore.getState().progress / 100) * (duration || 0));
+          timeTextRef.current.textContent = formatTime((curProgress / 100) * curDuration);
         }
       }
       
-      if (seekbarRef.current && !useAudioStore.getState().isSeeking) {
-        const dur = engDur > 0 ? engDur : duration;
-        seekbarRef.current.setValue(dur ? t / dur : 0);
+      if (seekbarRef.current && !audioState.isSeeking) {
+        if (isActiveDevice) {
+          const dur = engDur > 0 ? engDur : curDuration;
+          seekbarRef.current.setValue(dur ? t / dur : 0);
+        } else {
+          seekbarRef.current.setValue(curProgress / 100);
+        }
       }
       
       animationFrameId = requestAnimationFrame(updateTime);
     };
     updateTime();
     return () => cancelAnimationFrame(animationFrameId);
-  }, [isPlaying, progress, duration, activeTab, isWide]);
+  }, [isPlaying, duration, activeTab, isWide]);
 
   const [isWindowResizing, setIsWindowResizing] = useState(false);
   useEffect(() => {

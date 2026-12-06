@@ -583,7 +583,11 @@ export const useHoladStore = create<HoladState>((set, get) => {
             (Date.now() - playerStore.playbackUpdatedAt) < 2000;
           const becameActive = currentActive !== effectiveActive && effectiveActive === myDeviceId;
           const hasRecentExplicitRemotePlay = (Date.now() - lastExplicitRemotePlayAt) < 5000;
-          const isExplicitTakeoverPlay = becameActive && snapshot.isPlaying && hasRecentExplicitRemotePlay;
+          const isExplicitTakeoverPlay =
+            effectiveActive === myDeviceId &&
+            snapshot.isPlaying &&
+            !playerStore.isPlaying &&
+            hasRecentExplicitRemotePlay;
           if (isExplicitTakeoverPlay) {
             lastExplicitRemotePlayAt = 0;
           }
