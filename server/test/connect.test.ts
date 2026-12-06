@@ -97,16 +97,16 @@ describe('ConnectRoomManager Unit Tests', () => {
     // Simulate lease expiration
     manager.handleLeaseExpiration('user_test_1', 'phone-1');
 
-    // activeDeviceId transfers to next online device (desktop-1), but playback is frozen to pause
-    expect(room.activeDeviceId).toBe('desktop-1');
-    expect(room.snapshot.activeDeviceId).toBe('desktop-1');
+    // activeDeviceId remains on phone-1, playback is frozen to pause, and leaseExpiresAt becomes null
+    expect(room.activeDeviceId).toBe('phone-1');
+    expect(room.snapshot.activeDeviceId).toBe('phone-1');
     expect(room.snapshot.isPlaying).toBe(false);
     expect(room.snapshot.positionMs).toBeGreaterThanOrEqual(10000);
-    expect(room.leaseExpiresAt).toBeGreaterThan(Date.now());
+    expect(room.leaseExpiresAt).toBeNull();
     expect(room.snapshot.version).toBe(verBefore + 1);
   });
 
-  it('should freeze playback to false when active device is offline and a new device joins via addDevice', () => {
+  it('should keep activeDeviceId on offline device when a passive device joins, and allow takeover when passive device starts playing', () => {
     manager.addDevice('user_test_1', {
       id: 'phone-1',
       name: 'Phone',
@@ -123,24 +123,36 @@ describe('ConnectRoomManager Unit Tests', () => {
     expect(room.snapshot.isPlaying).toBe(true);
     expect(room.cachedState?.isPlaying).toBe(true);
 
-    // Simulate phone-1 dropping offline without grace timer (e.g., stale activeDeviceId or expired grace)
+    // Simulate phone-1 dropping offline and lease expiring
     room.devices = room.devices.filter(d => d.id !== 'phone-1');
     manager.clearRoomGraceTimers('user_test_1');
+    manager.handleLeaseExpiration('user_test_1', 'phone-1');
 
-    // New desktop device joins
+    // New desktop device joins: activeDeviceId must stay on phone-1
     manager.addDevice('user_test_1', {
       id: 'desktop-1',
       name: 'Desktop',
       socketId: 'sock-2'
     });
 
-    expect(room.activeDeviceId).toBe('desktop-1');
-    expect(room.snapshot.activeDeviceId).toBe('desktop-1');
+    expect(room.activeDeviceId).toBe('phone-1');
+    expect(room.snapshot.activeDeviceId).toBe('phone-1');
     expect(room.snapshot.isPlaying).toBe(false);
     expect(room.snapshot.positionMs).toBeGreaterThanOrEqual(12000);
     expect(room.cachedState?.isPlaying).toBe(false);
-    expect(room.cachedState?.activeDeviceId).toBe('desktop-1');
+    expect(room.cachedState?.activeDeviceId).toBe('phone-1');
     expect(typeof room.cachedState?.lastPausedAt).toBe('number');
+
+    // When desktop-1 explicitly starts playing after lease expiration, activeDeviceId transfers to desktop-1
+    const takeover = manager.updateSnapshot('user_test_1', 'desktop-1', {
+      isPlaying: true,
+      positionMs: 12000,
+      trackId: 'song-xyz'
+    });
+    expect(takeover?.updated).toBe(true);
+    expect(takeover?.becameActive).toBe(true);
+    expect(room.activeDeviceId).toBe('desktop-1');
+    expect(room.snapshot.activeDeviceId).toBe('desktop-1');
   });
 
   it('should accept valid updateSnapshot only from active device and reject stale versions', () => {

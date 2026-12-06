@@ -423,6 +423,30 @@ export function registerConnectSocketHandlers(
       }
     }
 
+    if (command?.type === 'play') {
+      const room = roomManager.getRoom(normalizedRoom);
+      if (room && room.activeDeviceId && room.activeDeviceId !== data.deviceId) {
+        const isActiveOnline = room.devices.some(d => d.id === room.activeDeviceId);
+        const isActiveInGrace = roomManager.hasGraceTimer(normalizedRoom, room.activeDeviceId);
+        if (!isActiveOnline && !isActiveInGrace) {
+          const updatedRoom = roomManager.transferPlayback(normalizedRoom, data.deviceId);
+          if (updatedRoom) {
+            updatedRoom.snapshot.isPlaying = true;
+            updatedRoom.snapshot.timestamp = Date.now();
+            updatedRoom.snapshot.version++;
+            if (updatedRoom.cachedState) {
+              updatedRoom.cachedState.isPlaying = true;
+              updatedRoom.cachedState.lastPausedAt = null;
+            }
+            const devicesPayload = { devices: updatedRoom.devices, activeDeviceId: updatedRoom.activeDeviceId };
+            io.to(`holad_${normalizedRoom}`).emit('holad_devices', devicesPayload);
+            io.to(`holad_${normalizedRoom}`).emit('holad_syncState', updatedRoom.snapshot);
+            return;
+          }
+        }
+      }
+    }
+
     io.to(`holad_${normalizedRoom}`).emit('holad_remoteCommand', {
       ...command,
       fromUserId: normalizedRoom,

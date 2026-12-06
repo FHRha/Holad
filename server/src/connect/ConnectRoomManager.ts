@@ -261,14 +261,10 @@ export class ConnectRoomManager {
     // Freeze playback & fix current position
     this.freezePlayback(room);
 
-    // Transfer active status to the next available online device (e.g. Desktop), keeping playback paused
-    const remainingDevices = deviceId
-      ? room.devices.filter(d => d.id !== deviceId)
-      : room.devices;
-    const nextActive = remainingDevices[0]?.id ?? null;
-    room.snapshot.activeDeviceId = nextActive;
-    room.activeDeviceId = nextActive;
-    room.leaseExpiresAt = nextActive ? Date.now() + ConnectRoomManager.GRACE_PERIOD_MS : null;
+    // Keep activeDeviceId on the device that was listening; mark lease as expired (null)
+    // so another device can take over only if the user explicitly starts playback there.
+    room.leaseExpiresAt = null;
+    room.snapshot.activeDeviceId = room.activeDeviceId;
     room.snapshot.timestamp = Date.now();
     room.snapshot.version++;
 
@@ -278,7 +274,7 @@ export class ConnectRoomManager {
         isPlaying: false,
         positionMs: room.snapshot.positionMs,
         currentTime: room.snapshot.positionMs / 1000,
-        activeDeviceId: nextActive,
+        activeDeviceId: room.activeDeviceId,
         version: room.snapshot.version,
         lastPausedAt: room.lastPausedAt || Date.now()
       };
@@ -296,10 +292,7 @@ export class ConnectRoomManager {
     room.devices = room.devices.filter(d => d.id !== device.id);
     room.devices.push(device);
 
-    const isActiveDeviceOnline = room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId);
-    const isActiveDeviceInGrace = room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId);
-
-    if (!room.activeDeviceId || (!isActiveDeviceOnline && !isActiveDeviceInGrace)) {
+    if (!room.activeDeviceId) {
       this.freezePlayback(room);
       room.activeDeviceId = device.id;
       room.snapshot.activeDeviceId = device.id;
@@ -375,10 +368,15 @@ export class ConnectRoomManager {
 
     let becameActive = false;
 
-    // Allowed only from activeDeviceId or explicit initial play in room with null active device
+    // Allowed from activeDeviceId, initial play in room with null active device,
+    // or explicit play from another device after the previous active device's lease expired offline.
+    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId));
+    const isActiveInGrace = Boolean(room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId));
+    const canClaimExpiredLease = Boolean(room.activeDeviceId && !isActiveOnline && !isActiveInGrace && patch.isPlaying === true);
+
     if (room.activeDeviceId === deviceId) {
       // Authorized active device
-    } else if (!room.activeDeviceId && patch.isPlaying === true) {
+    } else if ((!room.activeDeviceId && patch.isPlaying === true) || canClaimExpiredLease) {
       room.activeDeviceId = deviceId;
       room.snapshot.activeDeviceId = deviceId;
       becameActive = true;
@@ -512,6 +510,10 @@ export class ConnectRoomManager {
     const room = this.holadRooms.get(roomId);
     if (!room) return undefined;
 
+    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId));
+    const isActiveInGrace = Boolean(room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId));
+    const canClaimExpiredLease = Boolean(room.activeDeviceId && !isActiveOnline && !isActiveInGrace && state?.isPlaying === true);
+
     if (room.activeDeviceId === deviceId) {
       if (typeof state.lastPausedAt === 'number') {
         room.lastPausedAt = state.lastPausedAt;
@@ -526,7 +528,7 @@ export class ConnectRoomManager {
       this.syncSnapshotFromState(room, state);
       this.scheduleSavePlaybackState(roomId);
       return { updated: true, becameActive: false, room };
-    } else if (!room.activeDeviceId && state.isPlaying) {
+    } else if ((!room.activeDeviceId && state.isPlaying) || canClaimExpiredLease) {
       room.activeDeviceId = deviceId;
       room.snapshot.activeDeviceId = deviceId;
       room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;

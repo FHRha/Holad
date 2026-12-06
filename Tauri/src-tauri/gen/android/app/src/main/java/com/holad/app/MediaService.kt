@@ -407,9 +407,11 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             currentArtworkBitmap = null
             metadataUpdated = true
             ArtworkLoader.loadBitmap(intentArtwork) { bitmap ->
-                currentArtworkBitmap = bitmap
-                applyMetadataToSession()
-                refreshNotification()
+                if (currentArtworkUrl == intentArtwork) {
+                    currentArtworkBitmap = bitmap
+                    applyMetadataToSession()
+                    refreshNotification()
+                }
             }
         }
 
@@ -649,9 +651,11 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             currentArtworkBitmap = null
 
             ArtworkLoader.loadBitmap(artworkUrl) { bitmap ->
-                currentArtworkBitmap = bitmap
-                applyMetadataToSession()
-                refreshNotification()
+                if (currentArtworkUrl == artworkUrl) {
+                    currentArtworkBitmap = bitmap
+                    applyMetadataToSession()
+                    refreshNotification()
+                }
             }
         }
 

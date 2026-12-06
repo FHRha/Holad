@@ -72,39 +72,47 @@ export function useMediaSession() {
     isCancelled?: () => boolean
   ) => {
     const { title, artist, album, coverUrl } = buildTrackMetadataPayload(track);
-    let resolvedArtwork = coverUrl;
+    if (isCancelled?.()) return;
+
+    const sendMetadata = async (artwork: string | null) => {
+      const retryDelays = [0, 150, 450];
+      for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+        if (isCancelled?.()) return false;
+        if (retryDelays[attempt] > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+          if (isCancelled?.()) return false;
+        }
+        try {
+          await invoke('plugin:mediaSession|setMetadata', {
+            title,
+            artist,
+            album,
+            duration: durationSec,
+            artwork
+          });
+          return true;
+        } catch (err) {
+          if (attempt === retryDelays.length - 1) {
+            console.warn('[MediaSession] plugin:mediaSession|setMetadata failed:', err);
+          }
+        }
+      }
+      return false;
+    };
+
+    // Immediately push metadata with network/resolved coverUrl so background track switches
+    // never wait on async local cover lookup.
+    await sendMetadata(coverUrl);
+    if (isCancelled?.()) return;
+
     if (track?.id) {
       try {
         const localCover = await StorageManager.getLocalCoverUri(track.id);
-        if (localCover) {
-          resolvedArtwork = localCover;
+        if (localCover && localCover !== coverUrl && !isCancelled?.()) {
+          await sendMetadata(localCover);
         }
       } catch {
-        // Fallback to network coverUrl
-      }
-    }
-    if (isCancelled?.()) return;
-
-    const retryDelays = [0, 150, 450];
-    for (let attempt = 0; attempt < retryDelays.length; attempt++) {
-      if (isCancelled?.()) return;
-      if (retryDelays[attempt] > 0) {
-        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
-        if (isCancelled?.()) return;
-      }
-      try {
-        await invoke('plugin:mediaSession|setMetadata', {
-          title,
-          artist,
-          album,
-          duration: durationSec,
-          artwork: resolvedArtwork
-        });
-        return;
-      } catch (err) {
-        if (attempt === retryDelays.length - 1) {
-          console.warn('[MediaSession] plugin:mediaSession|setMetadata failed:', err);
-        }
+        // Fallback to network coverUrl already sent
       }
     }
   };
@@ -489,6 +497,37 @@ export function useMediaSession() {
       }
     }
   }, [isPlaying, currentTrack, isActiveDevice, isWindowVisible, playbackRate]);
+
+  useEffect(() => {
+    if (!isTauriMobile()) return;
+
+    const unsubscribePlayer = usePlayerStore.subscribe((state, prevState) => {
+      const nextTrackItem = state.queue[state.currentIndex];
+      const prevTrackItem = prevState.queue[prevState.currentIndex];
+      const holad = useHoladStore.getState();
+      const localActive =
+        holad.roomId === null ||
+        holad.activeDeviceId === null ||
+        holad.activeDeviceId === holad.deviceId;
+
+      if (!localActive) return;
+
+      if (nextTrackItem && nextTrackItem.id !== prevTrackItem?.id && metadataTrackIdRef.current !== nextTrackItem.id) {
+        const effectiveDuration = nextTrackItem.duration || 0;
+        metadataTrackIdRef.current = nextTrackItem.id;
+        metadataDurationRef.current = effectiveDuration;
+        void syncMobileMetadata(
+          nextTrackItem,
+          effectiveDuration,
+          () => metadataTrackIdRef.current !== nextTrackItem.id
+        );
+      }
+    });
+
+    return () => {
+      unsubscribePlayer();
+    };
+  }, []);
 
   useEffect(() => {
     let lastUpdate = 0;

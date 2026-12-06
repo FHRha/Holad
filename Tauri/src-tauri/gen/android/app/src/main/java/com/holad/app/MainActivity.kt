@@ -128,6 +128,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onStop() {
+    super.onStop()
+    if (MediaService.isPlaybackActive) {
+      getWebView()?.let { wv ->
+        wv.onResume()
+        wv.resumeTimers()
+      }
+    }
+  }
+
   override fun onDestroy() {
     mainHandler.removeCallbacksAndMessages(null)
     super.onDestroy()

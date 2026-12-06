@@ -305,6 +305,10 @@ export const useHoladStore = create<HoladState>((set, get) => {
         if (reason === 'io client disconnect') {
           return;
         }
+        const st = get();
+        if (st.activeDeviceId === st.deviceId && usePlayerStore.getState().isPlaying) {
+          usePlayerStore.getState().setHasActiveOfflinePlayback(true);
+        }
         scheduleReconnect(reason);
       });
 

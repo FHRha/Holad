@@ -19,7 +19,12 @@ const triggerPlay = () => {
 };
 
 const checkAndMarkOffline = (state: PlayerState): boolean => {
-  if (isClientOffline()) {
+  const holad = useHoladStore.getState();
+  const isDisconnectedActive =
+    holad.roomId !== null &&
+    !holad.socket?.connected &&
+    (holad.activeDeviceId === null || holad.activeDeviceId === holad.deviceId);
+  if (isClientOffline() || isDisconnectedActive) {
     try {
       localStorage.setItem('holad_pending_offline_playback', 'true');
     } catch {}

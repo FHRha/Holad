@@ -71,7 +71,11 @@ export const createPlaybackSlice: StateCreator<
     if (!isPlaying) {
       flushPendingQueueSync();
     }
-    const offline = isClientOffline();
+    const isDisconnectedActive =
+      store.roomId !== null &&
+      !store.socket?.connected &&
+      (store.activeDeviceId === null || store.activeDeviceId === store.deviceId);
+    const offline = isClientOffline() || isDisconnectedActive;
     if (offline) {
       try {
         localStorage.setItem('holad_pending_offline_playback', 'true');
