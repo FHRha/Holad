@@ -466,6 +466,79 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       expect(streamWithToken.status).toBe(403);
     });
 
+    it('allows room_listener guestToken on /api/subsonic/getLyrics and getLyricsBySongId when room exists, while blocking getArtists and stream', async () => {
+      const roomId = `room-lyrics-${Date.now()}`;
+      rooms.set(roomId, {
+        hostId: 'host-lyrics',
+        currentTrackId: null,
+        currentTime: 0,
+        isPlaying: false,
+        queue: [],
+        currentIndex: 0,
+        isAutoDjEnabled: false,
+        participants: [],
+        stateVersion: 1
+      });
+
+      try {
+        const listenerToken = signGuestToken({
+          scope: 'room_listener',
+          roomId,
+          library: false
+        });
+
+        const lyricsRes = await request(app)
+          .get('/api/subsonic/getLyrics?artist=Test&title=Song')
+          .set('x-guest-token', listenerToken);
+        expect(lyricsRes.status).not.toBe(403);
+        expect(lyricsRes.status).not.toBe(401);
+
+        const lyricsByIdRes = await request(app)
+          .get('/api/subsonic/getLyricsBySongId?id=trk-1')
+          .set('x-guest-token', listenerToken);
+        expect(lyricsByIdRes.status).not.toBe(403);
+        expect(lyricsByIdRes.status).not.toBe(401);
+
+        const artistsRes = await request(app)
+          .get('/api/subsonic/getArtists')
+          .set('x-guest-token', listenerToken);
+        expect(artistsRes.status).toBe(403);
+
+        const streamRes = await request(app)
+          .get('/api/subsonic/stream?id=1')
+          .set('x-guest-token', listenerToken);
+        expect(streamRes.status).toBe(403);
+      } finally {
+        rooms.delete(roomId);
+      }
+    });
+
+    it('GET /api/guest/standalone-token?type=track&id=trk_share_1 issues a scoped share guestToken for /api/stream/:id', async () => {
+      const tokenRes = await request(app)
+        .get('/api/guest/standalone-token')
+        .query({ type: 'track', id: 'trk_share_1' });
+      expect(tokenRes.status).toBe(200);
+      expect(typeof tokenRes.body.guestToken).toBe('string');
+
+      const guestToken = tokenRes.body.guestToken;
+      const payload = verifyGuestToken(guestToken);
+      expect(payload).not.toBeNull();
+      expect(payload!.scope).toBe('share');
+      expect(payload!.library).toBe(false);
+      expect(payload!.trackIds).toEqual(['trk_share_1']);
+
+      const allowedStream = await request(app)
+        .get('/api/stream/trk_share_1')
+        .set('x-guest-token', guestToken);
+      expect(allowedStream.status).not.toBe(401);
+      expect(allowedStream.status).not.toBe(403);
+
+      const forbiddenStream = await request(app)
+        .get('/api/stream/other_track')
+        .set('x-guest-token', guestToken);
+      expect(forbiddenStream.status).toBe(403);
+    });
+
     it('shares trackStreamQuota across different guestTokens (different jti) from the same IP', async () => {
       const roomId = `room-jti-quota-${Date.now()}`;
       rooms.set(roomId, {

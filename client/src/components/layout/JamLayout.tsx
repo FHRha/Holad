@@ -2,6 +2,8 @@ import { Routes, Route, Navigate, useNavigate, useLocation, useSearchParams } fr
 import { useEffect, useRef, useState } from 'react';
 import { jamSocket } from '../../api/socket';
 import { usePlayerStore } from '../../store/playerStore';
+import { useAuthStore } from '../../store/authStore';
+import { setGuestToken } from '../../api/guestToken';
 import { getSong, getCoverArtUrl, getAlbumFull } from '../../api/subsonic';
 import { getPlaylist } from '../../api/subsonic/playlists';
 import { usePlaylistStore } from '../../store/playlistStore';
@@ -52,6 +54,22 @@ async function resolveTracksFromIds(trackIds: string[]) {
     bitRate: t.bitRate,
     suffix: t.suffix
   }));
+}
+
+async function ensureStandaloneGuestToken(type: 'track' | 'album' | 'playlist', id: string) {
+  if (useAuthStore.getState().isAuthenticated) return;
+  try {
+    const baseUrl = getHoladServerUrl();
+    const res = await fetch(`${baseUrl}/api/guest/standalone-token?type=${type}&id=${encodeURIComponent(id)}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.guestToken) {
+        setGuestToken(data.guestToken);
+      }
+    }
+  } catch (err) {
+    console.warn(`Failed to fetch standalone guest token for ${type}:${id}:`, err);
+  }
 }
 
 export default function JamLayout() {
@@ -145,40 +163,48 @@ export default function JamLayout() {
       if (loadedTargetRef.current !== targetKey) {
         loadedTargetRef.current = targetKey;
         usePlayerStore.setState({ queue: [], currentIndex: 0, isAutoDjEnabled: false });
-        getSong(trackId).then((t) => {
-          if (loadedTargetRef.current !== targetKey) return;
-          if (t) {
-            const singleTrack = mapSubsonicTrack(t);
-            setQueueAndPlay([singleTrack], 0);
-            if (!location.pathname.includes(`/track/${trackId}`)) {
-              navigate(`/jam/track/${trackId}`, { replace: true });
+        (async () => {
+          try {
+            await ensureStandaloneGuestToken('track', trackId);
+            const t = await getSong(trackId);
+            if (loadedTargetRef.current !== targetKey) return;
+            if (t) {
+              const singleTrack = mapSubsonicTrack(t);
+              setQueueAndPlay([singleTrack], 0);
+              if (!location.pathname.includes(`/track/${trackId}`)) {
+                navigate(`/jam/track/${trackId}`, { replace: true });
+              }
             }
+          } catch (err) {
+            loadedTargetRef.current = null;
+            console.error('Failed to load standalone track:', err);
           }
-        }).catch((err) => {
-          loadedTargetRef.current = null;
-          console.error('Failed to load standalone track:', err);
-        });
+        })();
       }
     } else if (albumId && albumId.trim() !== '') {
       const targetKey = `album:${albumId}`;
       if (loadedTargetRef.current !== targetKey) {
         loadedTargetRef.current = targetKey;
-        getAlbumFull(albumId).then(a => {
-          if (loadedTargetRef.current !== targetKey) return;
-          if (a && a.song) {
-            const songs = Array.isArray(a.song) ? a.song : [a.song];
-            const tracks = songs.map((t: any) => mapSubsonicTrack({
-              ...t,
-              albumId: t.albumId || a.id,
-              artistId: t.artistId || a.artistId,
-              coverArt: t.coverArt || a.coverArt || a.id,
-            }));
-            setQueueAndPlay(tracks, 0);
+        (async () => {
+          try {
+            await ensureStandaloneGuestToken('album', albumId);
+            const a = await getAlbumFull(albumId);
+            if (loadedTargetRef.current !== targetKey) return;
+            if (a && a.song) {
+              const songs = Array.isArray(a.song) ? a.song : [a.song];
+              const tracks = songs.map((t: any) => mapSubsonicTrack({
+                ...t,
+                albumId: t.albumId || a.id,
+                artistId: t.artistId || a.artistId,
+                coverArt: t.coverArt || a.coverArt || a.id,
+              }));
+              setQueueAndPlay(tracks, 0);
+            }
+          } catch (err) {
+            loadedTargetRef.current = null;
+            console.error('Failed to load standalone album:', err);
           }
-        }).catch((err) => {
-          loadedTargetRef.current = null;
-          console.error('Failed to load standalone album:', err);
-        });
+        })();
         if (!location.pathname.includes(`/album/${albumId}`)) {
           navigate(`/jam/album/${albumId}`, { replace: true });
         }
@@ -188,6 +214,7 @@ export default function JamLayout() {
       if (loadedTargetRef.current !== targetKey) {
         loadedTargetRef.current = targetKey;
         (async () => {
+          await ensureStandaloneGuestToken('playlist', playlistId);
           const customPlaylists = usePlaylistStore.getState().playlists;
           const custom = customPlaylists.find(p => p.id === playlistId);
           if (custom) {

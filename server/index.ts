@@ -356,6 +356,14 @@ const ALLOWED_GUEST_ENDPOINTS = new Set([
   'getCoverArt'
 ]);
 
+const ALLOWED_GUEST_METADATA_ENDPOINTS = new Set([
+  'getLyrics',
+  'getLyricsBySongId',
+  'getSong',
+  'getArtistInfo',
+  'getArtistInfo2'
+]);
+
 const ALLOWED_GUEST_TOKEN_ENDPOINTS = new Set([
   ...ALLOWED_GUEST_ENDPOINTS,
   'getSong',
@@ -637,7 +645,12 @@ app.get(['/api/custom-playlists/:id', '/Holad/api/custom-playlists/:id'], async 
   }
   const authUser = await resolveAuthUserId(req);
   if (!authUser) {
-    return res.status(401).json({ error: 'Unauthorized: Authentication required' });
+    const rawToken = extractGuestToken(req);
+    const payload = rawToken ? verifyGuestToken(rawToken) : null;
+    const hasGuestAccess = !!payload && (payload.scope === 'share' || payload.library === true);
+    if (!hasGuestAccess) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required' });
+    }
   }
   try {
     const playlist = database.getCustomPlaylist(id);
@@ -770,7 +783,12 @@ app.get(['/api/demo/session', '/Holad/api/demo/session'], demoSessionRateLimiter
 app.post(['/api/guest/share-token', '/Holad/api/guest/share-token'], guestShareTokenRateLimiter, express.json(), async (req, res) => {
   const authUser = await resolveAuthUserId(req);
   if (!authUser) {
-    return res.status(401).json({ error: 'Unauthorized: Authentication required' });
+    const rawToken = extractGuestToken(req);
+    const payload = rawToken ? verifyGuestToken(rawToken) : null;
+    const hasGuestAccess = !!payload && (payload.scope === 'share' || payload.library === true);
+    if (!hasGuestAccess) {
+      return res.status(401).json({ error: 'Unauthorized: Authentication required' });
+    }
   }
 
   const rawTrackIds: string[] = [];
@@ -796,6 +814,101 @@ app.post(['/api/guest/share-token', '/Holad/api/guest/share-token'], guestShareT
     library: false
   });
   return res.json({ guestToken });
+});
+
+app.get(['/api/guest/standalone-token', '/Holad/api/guest/standalone-token'], guestShareTokenRateLimiter, async (req, res) => {
+  const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
+  const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+
+  if (!id || (type !== 'track' && type !== 'album' && type !== 'playlist')) {
+    return res.status(400).json({ error: 'Valid type (track, album, playlist) and id are required' });
+  }
+
+  if (type === 'track') {
+    const guestToken = signGuestToken({
+      scope: 'share',
+      library: false,
+      trackIds: [id]
+    });
+    return res.json({ guestToken });
+  }
+
+  if (type === 'album') {
+    await executeWithFailover(
+      req,
+      res,
+      (account) => {
+        const authParams = getSubsonicAuthParams(account);
+        return `${account.url.replace(/\/$/, '')}/rest/getAlbum?id=${encodeURIComponent(id)}&${authParams}`;
+      },
+      async (response) => {
+        if (!response.ok) {
+          return res.status(response.status).json({ error: 'Failed to fetch album from upstream' });
+        }
+        const data = await response.json();
+        const subsonicRes = data?.['subsonic-response'];
+        if (subsonicRes?.status === 'failed') {
+          return res.status(404).json({ error: subsonicRes?.error?.message || 'Album not found' });
+        }
+        const rawSongs = subsonicRes?.album?.song;
+        const songs = Array.isArray(rawSongs) ? rawSongs : rawSongs ? [rawSongs] : [];
+        const trackIds = songs.map((s: any) => String(s?.id || '')).filter(Boolean);
+        const guestToken = signGuestToken({
+          scope: 'share',
+          library: false,
+          trackIds
+        });
+        return res.json({ guestToken });
+      }
+    );
+    return;
+  }
+
+  // type === 'playlist'
+  try {
+    const customPlaylist = database.getCustomPlaylist(id);
+    if (customPlaylist) {
+      const trackIds = Array.isArray(customPlaylist.trackIds)
+        ? customPlaylist.trackIds.map((t: any) => String(t)).filter(Boolean)
+        : [];
+      const guestToken = signGuestToken({
+        scope: 'share',
+        library: false,
+        trackIds
+      });
+      return res.json({ guestToken });
+    }
+  } catch (err) {
+    console.warn('[standalone-token] Error checking custom playlist:', err);
+  }
+
+  await executeWithFailover(
+    req,
+    res,
+    (account) => {
+      const authParams = getSubsonicAuthParams(account);
+      return `${account.url.replace(/\/$/, '')}/rest/getPlaylist?id=${encodeURIComponent(id)}&${authParams}`;
+    },
+    async (response) => {
+      if (!response.ok) {
+        return res.status(response.status).json({ error: 'Failed to fetch playlist from upstream' });
+      }
+      const data = await response.json();
+      const subsonicRes = data?.['subsonic-response'];
+      if (subsonicRes?.status === 'failed') {
+        return res.status(404).json({ error: subsonicRes?.error?.message || 'Playlist not found' });
+      }
+      const rawEntries = subsonicRes?.playlist?.entry;
+      const entries = Array.isArray(rawEntries) ? rawEntries : rawEntries ? [rawEntries] : [];
+      const trackIds = entries.map((e: any) => String(e?.id || '')).filter(Boolean);
+      const guestToken = signGuestToken({
+        scope: 'share',
+        library: false,
+        trackIds
+      });
+      return res.json({ guestToken });
+    }
+  );
 });
 
 app.post(['/api/demo/heartbeat', '/Holad/api/demo/heartbeat'], express.json(), (req, res) => {
@@ -2046,10 +2159,20 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
   }
 
   if (!ALLOWED_GUEST_ENDPOINTS.has(endpoint)) {
+    if (endpoint === 'stream' || endpoint === 'download') {
+      console.warn(`Blocked unauthorized access attempt to endpoint: ${endpoint}`);
+      return res.status(403).send('Forbidden: Endpoint not allowed for guest access');
+    }
+
     const rawToken = extractGuestToken(req);
     const payload = rawToken ? verifyGuestToken(rawToken) : null;
-    const isValidCohost = payload?.scope !== 'room_cohost' || (!!payload.roomId && rooms.has(payload.roomId));
-    if (!payload || payload.library !== true || !isValidCohost || !ALLOWED_GUEST_TOKEN_ENDPOINTS.has(endpoint)) {
+    const isRoomScope = payload?.scope === 'room_listener' || payload?.scope === 'room_cohost';
+    const isValidRoom = !isRoomScope || (!!payload?.roomId && rooms.has(payload.roomId));
+    const hasLibraryAccess = Boolean(payload?.library === true && ALLOWED_GUEST_TOKEN_ENDPOINTS.has(endpoint));
+    const hasMetadataAccess = ALLOWED_GUEST_METADATA_ENDPOINTS.has(endpoint);
+    const hasShareContainerAccess = payload?.scope === 'share' && (endpoint === 'getAlbum' || endpoint === 'getPlaylist');
+
+    if (!payload || !isValidRoom || (!hasLibraryAccess && !hasMetadataAccess && !hasShareContainerAccess)) {
       console.warn(`Blocked unauthorized access attempt to endpoint: ${endpoint}`);
       return res.status(403).send('Forbidden: Endpoint not allowed for guest access');
     }

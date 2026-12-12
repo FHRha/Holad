@@ -6,6 +6,7 @@ import AlbumCard from '../common/AlbumCard';
 import AlbumRow from '../common/AlbumRow';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useUIStore } from '../../store/uiStore';
+import { usePlayerStore } from '../../store/playerStore';
 import { useDownloadStore, isItemDownloaded, getDownloadedAlbums } from '../../store/downloadStore';
 import { useContextMenuStore } from '../../store/contextMenuStore';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
@@ -37,6 +38,7 @@ export default function AlbumsView({ viewMode = 'grid' }: { viewMode?: 'grid' | 
   const navigate = useNavigate();
   const isInsideLibrary = useLocation().pathname.startsWith('/library');
   const activeFilter = useUIStore(s => s.activeFilter);
+  const role = usePlayerStore(state => state.role);
   const { isOffline } = useNetworkStatus();
   const downloads = useDownloadStore(state => state.downloads);
   const { openMenu } = useContextMenuStore();
@@ -106,7 +108,7 @@ export default function AlbumsView({ viewMode = 'grid' }: { viewMode?: 'grid' | 
       isMounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [role]);
 
   const loadMoreAlbums = async () => {
     if (loadingMore || !hasMore || loading) return;

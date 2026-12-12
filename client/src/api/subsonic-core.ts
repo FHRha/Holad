@@ -2,6 +2,7 @@ import { useAuthStore } from '../store/authStore';
 import { getHoladServerUrl } from '../utils/serverConfig';
 import { isTauri, isTauriDesktop, isTauriMobile } from '../utils/platform';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { getGuestToken } from './guestToken';
 
 export const getBaseUrl = () => {
   const { isAuthenticated, url } = useAuthStore.getState();
@@ -78,8 +79,19 @@ export const fetchWithRetry = async (url: string, options?: RequestInit): Promis
 
   for (let i = 0; i <= delays.length; i++) {
     try {
+      let headers = options?.headers;
+      if (!useAuthStore.getState().isAuthenticated) {
+        const guestToken = getGuestToken();
+        if (guestToken) {
+          const merged = new Headers(options?.headers);
+          merged.set('x-guest-token', guestToken);
+          headers = merged;
+        }
+      }
+
       const res = await fetchWithTimeout(url, {
         ...options,
+        ...(headers ? { headers } : {}),
         timeoutMs: TIMEOUT_MS,
       });
 

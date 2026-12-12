@@ -6,6 +6,7 @@ import { CardGridSkeleton, Skeleton } from '../common/Skeleton';
 import { Search } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
+import { usePlayerStore } from '../../store/playerStore';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { useDownloadStore, getOfflineTracks } from '../../store/downloadStore';
 import { useDebounce } from '../../hooks/useDebounce';
@@ -34,6 +35,7 @@ export default function ArtistsView() {
   const { t } = useTranslation();
   const isInsideLibrary = useLocation().pathname.startsWith('/library');
   const activeFilter = useUIStore(s => s.activeFilter);
+  const role = usePlayerStore(state => state.role);
   const { isOffline } = useNetworkStatus();
   const downloads = useDownloadStore(state => state.downloads);
   const initialCache = getValidArtistsCache();
@@ -120,7 +122,7 @@ export default function ArtistsView() {
       isMounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [role]);
 
   const debouncedSearch = useDebounce(search, 300);
 
