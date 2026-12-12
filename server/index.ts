@@ -143,25 +143,19 @@ function isOriginAllowed(origin: string | undefined, hostHeader?: string): boole
   return false;
 }
 
-const corsOriginEnv = process.env.CORS_ORIGIN?.trim();
-const allowedCorsOrigins = corsOriginEnv
-  ? corsOriginEnv.split(',').map((o) => o.trim()).filter(Boolean)
-  : null;
-const corsOriginOption: cors.CorsOptions['origin'] = allowedCorsOrigins && allowedCorsOrigins.length > 0
-  ? (origin, callback) => {
-      // Allow requests without Origin header (curl, native Tauri/mobile clients, server-to-server)
-      if (!origin || allowedCorsOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    }
-  : '*';
-
 const io = new Server(httpServer, {
   path: socketPath,
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+    const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+    const allowed = isOriginAllowed(origin, hostHeader);
+    callback(allowed ? null : 'Origin not allowed', allowed);
+  },
   cors: {
-    origin: corsOriginOption,
+    origin: (origin, callback) => {
+      callback(null, isOriginAllowed(origin));
+    },
     methods: ['GET', 'POST']
   },
   maxHttpBufferSize: 1e6 // 1 MB limit to prevent OOM DoS
@@ -179,12 +173,13 @@ app.use(cors((req, callback) => {
   if (isOriginAllowed(origin, hostHeader)) {
     callback(null, { origin: true });
   } else {
-    callback(new Error('Not allowed by CORS'));
+    callback(null, { origin: false });
   }
 }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
 app.use(compression());
@@ -382,13 +377,13 @@ const ALLOWED_GUEST_ENDPOINTS = new Set([
   'getStarred2',
   'getMusicFolders',
   'getLicense',
-  'getScanStatus',
-  'getScanStatus.view',
   'stream'
 ]);
 
 const ALLOWED_AUTH_ENDPOINTS = new Set([
   ...ALLOWED_GUEST_ENDPOINTS,
+  'getScanStatus',
+  'getScanStatus.view',
   'createPlaylist',
   'updatePlaylist',
   'deletePlaylist',

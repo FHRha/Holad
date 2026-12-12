@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
-import { app, isOriginAllowed, rooms } from '../index.js';
+import { app, httpServer, isOriginAllowed, rooms } from '../index.js';
 import * as database from '../src/database.js';
 import { getMasterEncryptionKey, decrypt, safeTimingCompare, encrypt } from '../src/db/crypto.js';
 import { signGuestToken, verifyGuestToken, extractGuestToken, trackStreamQuota } from '../src/guestToken.js';
@@ -432,12 +432,20 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
   });
 
   describe('6. Security Headers, X-Powered-By & Dynamic CORS', () => {
-    it('disables X-Powered-By and sets X-Content-Type-Options and X-Frame-Options', async () => {
+    it('disables X-Powered-By and sets X-Content-Type-Options, X-Frame-Options, and Referrer-Policy', async () => {
       const res = await request(app).get('/api/demo/status');
       expect(res.status).toBe(200);
       expect(res.headers['x-powered-by']).toBeUndefined();
       expect(res.headers['x-content-type-options']).toBe('nosniff');
       expect(res.headers['x-frame-options']).toBe('SAMEORIGIN');
+      expect(res.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+    });
+
+    it('rejects unauthenticated guest access to /api/subsonic/getScanStatus with 403', async () => {
+      const res = await request(app).get('/api/subsonic/getScanStatus');
+      expect(res.status).toBe(403);
+      const resView = await request(app).get('/api/subsonic/getScanStatus.view');
+      expect(resView.status).toBe(403);
     });
 
     it('isOriginAllowed enforces Tauri, same-origin host, and CORS_ORIGIN rules', () => {
@@ -482,7 +490,39 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         .set('Host', 'holad.internal:3001')
         .set('Origin', 'https://evil.example.com');
       expect(evilRes.headers['access-control-allow-origin']).toBeUndefined();
-      expect(evilRes.status).toBe(500);
+      expect(evilRes.status).toBe(200);
+
+      const nullOriginRes = await request(app)
+        .get('/api/demo/status')
+        .set('Host', 'holad.internal:3001')
+        .set('Origin', 'null');
+      expect(nullOriginRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(nullOriginRes.status).toBe(200);
+    });
+
+    it('Socket.IO allowRequest rejects disallowed Origin and allows same-origin, Tauri, and no-origin', async () => {
+      const evilSocketRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling')
+        .set('Host', 'holad.internal:3001')
+        .set('Origin', 'https://evil.example.com');
+      expect([400, 403]).toContain(evilSocketRes.status);
+      expect(evilSocketRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const sameOriginSocketRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling')
+        .set('Host', 'holad.internal:3001')
+        .set('Origin', 'https://holad.internal:3001');
+      expect(sameOriginSocketRes.status).toBe(200);
+
+      const tauriSocketRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling')
+        .set('Origin', 'tauri://localhost');
+      expect(tauriSocketRes.status).toBe(200);
+      expect(tauriSocketRes.headers['access-control-allow-origin']).toBe('tauri://localhost');
+
+      const noOriginSocketRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling');
+      expect(noOriginSocketRes.status).toBe(200);
     });
   });
 });
