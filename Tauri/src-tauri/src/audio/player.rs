@@ -856,7 +856,6 @@ impl AudioPlayer {
         let target_vol = current_volume;
         let curve_type = curve.unwrap_or("equalPower").to_string();
         let meta_arc = Arc::clone(&self.meta);
-        let player_arc = Arc::clone(&self.player);
 
         std::thread::Builder::new()
             .name("holad-audio-crossfade".to_string())
@@ -871,20 +870,12 @@ impl AudioPlayer {
                     if let Some(ref old_src) = old_source_opt {
                         Self::cancel_source_if_incomplete(old_src);
                     }
-                    // Restore target volume if `fade_new` is still the active player
+                    // Restore target volume if `fade_new` is still the active generation
                     // so resuming after a pause mid-crossfade doesn't stay quiet.
-                    let is_still_current = player_arc
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.as_ref().map(|p| Arc::ptr_eq(p, &fade_new)))
-                        .unwrap_or(false);
-                    if is_still_current {
-                        let vol = meta_arc
-                            .lock()
-                            .ok()
-                            .map(|m| m.volume)
-                            .unwrap_or(target_vol);
-                        fade_new.set_volume(vol);
+                    if let Ok(meta) = meta_arc.lock() {
+                        if meta.generation == current_gen {
+                            fade_new.set_volume(meta.volume);
+                        }
                     }
                 };
 
