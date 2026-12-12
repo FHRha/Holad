@@ -8,6 +8,8 @@ import { getCoverArtUrl, fetchRandomTracks, getSongsByGenre } from '../../api/su
 import { useUIStore } from '../../store/uiStore';
 import type { Track } from '../../store/playerStore';
 import { useHistoryStore, getFilteredHistory, calculateStats } from '../../store/historyStore';
+import { fetchUserStats, type UserStats } from '../../api/history';
+import { useAuthStore } from '../../store/authStore';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useDownloadStore, isItemDownloaded, getOfflineTracks, getDownloadedAlbums } from '../../store/downloadStore';
@@ -160,7 +162,27 @@ export default function MobileMainContent({ albums, recentTracks, frequentAlbums
   
   const navigate = useNavigate();
   const history = useHistoryStore(s => s.history);
-  const stats = useMemo(() => calculateStats(getFilteredHistory(history, 7)), [history]); // 7 day preview on home
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
+  const [serverStats, setServerStats] = useState<UserStats | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isAuthenticated) {
+      setServerStats(null);
+      return;
+    }
+    fetchUserStats(365).then((res) => {
+      if (!cancelled && res) {
+        setServerStats(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, history.length]);
+
+  const localStats = useMemo(() => calculateStats(getFilteredHistory(history, 365), history), [history]);
+  const stats = serverStats ?? localStats;
 
   const finalRecent = useMemo(() => {
     if (activeFilter === 'Offline' || activeFilter === 'Downloaded' || isOffline) {

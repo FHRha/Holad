@@ -426,7 +426,7 @@ interface AggregatedPlayRow {
 
 export function getUserStats(
   userId: string,
-  periodDays: 7 | 30 | 90 | null,
+  periodDays: 7 | 30 | 90 | 365 | null,
   clientLocalDate?: string
 ): UserStats {
   userId = (userId || '').trim().toLowerCase();

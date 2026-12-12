@@ -150,7 +150,7 @@ export async function fetchHistoryDelta(since?: number, limit = 500): Promise<Pl
  * Fetches aggregated user listening statistics from the server.
  */
 export async function fetchUserStats(
-  period: 7 | 30 | 90 | null,
+  period: 7 | 30 | 90 | 365 | null,
   localDate: string = formatLocalDate()
 ): Promise<UserStats | null> {
   const { user, isAuthenticated } = useAuthStore.getState();

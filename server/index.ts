@@ -1268,13 +1268,14 @@ app.get(['/api/holad/stats/:roomId', '/Holad/api/holad/stats/:roomId'], statsRat
   const rawPeriod = req.query.period;
   const rawLocalDate = req.query.localDate;
 
-  let periodDays: 7 | 30 | 90 | null = 7;
+  let periodDays: 7 | 30 | 90 | 365 | null = 7;
   if (rawPeriod !== undefined) {
     if (rawPeriod === '7') periodDays = 7;
     else if (rawPeriod === '30') periodDays = 30;
     else if (rawPeriod === '90') periodDays = 90;
+    else if (rawPeriod === '365') periodDays = 365;
     else if (rawPeriod === 'all') periodDays = null;
-    else return res.status(400).json({ error: 'Invalid period parameter. Expected 7, 30, 90, or all.' });
+    else return res.status(400).json({ error: 'Invalid period parameter. Expected 7, 30, 90, 365, or all.' });
   }
 
   let localDate: string | undefined;
