@@ -428,36 +428,43 @@ describe('Holad Media Engine - REST API Endpoints', () => {
     librarySyncService.stopBackgroundSync();
   });
 
+  const authHeaders = {
+    'x-user': 'test_library_user',
+    'x-token': 'mock_token',
+    'x-salt': 'mock_salt',
+    'x-url': 'http://localhost:4533',
+  };
+
   it('should return tracks via GET /api/library/tracks and /Holad/api/library/tracks', async () => {
-    const res1 = await request(app).get('/api/library/tracks?sort=title&order=asc');
+    const res1 = await request(app).get('/api/library/tracks?sort=title&order=asc').set(authHeaders);
     expect(res1.status).toBe(200);
     expect(res1.body).toHaveProperty('tracks');
     expect(res1.body.tracks.length).toBe(2);
     expect(res1.body.total).toBe(2);
     expect(res1.body.tracks[0].title).toBe('Around the World');
 
-    const res2 = await request(app).get('/Holad/api/library/tracks?search=Discovery');
+    const res2 = await request(app).get('/Holad/api/library/tracks?search=Discovery').set(authHeaders);
     expect(res2.status).toBe(200);
     expect(res2.body.tracks.length).toBe(1);
     expect(res2.body.tracks[0].title).toBe('One More Time');
   });
 
   it('should return albums via GET /api/library/albums', async () => {
-    const res = await request(app).get('/api/library/albums');
+    const res = await request(app).get('/api/library/albums').set(authHeaders);
     expect(res.status).toBe(200);
     expect(res.body.albums.length).toBe(1);
     expect(res.body.albums[0].name).toBe('Discovery');
   });
 
   it('should return artists via GET /api/library/artists', async () => {
-    const res = await request(app).get('/api/library/artists');
+    const res = await request(app).get('/api/library/artists').set(authHeaders);
     expect(res.status).toBe(200);
     expect(res.body.artists.length).toBe(1);
     expect(res.body.artists[0].name).toBe('Daft Punk');
   });
 
   it('should return library status via GET /api/library/status', async () => {
-    const res = await request(app).get('/api/library/status');
+    const res = await request(app).get('/api/library/status').set(authHeaders);
     expect(res.status).toBe(200);
     expect(res.body).toHaveProperty('status');
     expect(res.body).toHaveProperty('total_tracks');
@@ -467,12 +474,13 @@ describe('Holad Media Engine - REST API Endpoints', () => {
   });
 
   it('should trigger sync on POST /api/library/sync and enforce cooldown / rate-limiting', async () => {
-    const res1 = await request(app).post('/api/library/sync');
+    (librarySyncService as any).lastSyncCompletedTime = 0;
+    const res1 = await request(app).post('/api/library/sync').set(authHeaders);
     // Can be 202 (started) or 409 (if still running)
     expect([202, 409]).toContain(res1.status);
 
     // Rapid secondary request triggers 409 (if syncing) or 429 (if completed but within 30s cooldown)
-    const res2 = await request(app).post('/api/library/sync');
+    const res2 = await request(app).post('/api/library/sync').set(authHeaders);
     expect([202, 409, 429]).toContain(res2.status);
     if (res2.status === 429) {
       expect(res2.body).toHaveProperty('retryAfter');

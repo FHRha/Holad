@@ -6,6 +6,7 @@ import { useHoladStore } from './holadStore';
 import { useSocialStore } from './socialStore';
 import { isTauri } from '../utils/platform';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { setGuestToken } from '../api/guestToken';
 
 interface DemoState {
   isDemoMode: boolean;
@@ -92,6 +93,10 @@ export const useDemoStore = create<DemoState>((set, get) => ({
 
         if (data.sessionId) {
           try { sessionStorage.setItem('holad_demo_session_id', data.sessionId); } catch (_) {}
+        }
+
+        if (data.guestToken) {
+          setGuestToken(data.guestToken);
         }
 
         // Seamless transparent login into useAuthStore

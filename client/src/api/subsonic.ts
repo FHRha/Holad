@@ -11,6 +11,7 @@ import { useSettingsStore } from '../store/settingsStore';
 import { getHoladServerUrl } from '../utils/serverConfig';
 
 import { isTauri } from '../utils/platform';
+import { getGuestToken } from './guestToken';
 
 export const getDownloadUrl = (id: string) => {
   return `${getBaseUrl()}/rest/download?id=${id}&${getAuthParams()}`;
@@ -39,7 +40,9 @@ export const getStreamUrl = (id: string, options?: { preloadChunk?: boolean }) =
   const chunkParam = options?.preloadChunk ? '&preloadChunk=65536' : '';
 
   if (!isAuthenticated) {
-    return `${proxyUrl}/api/stream/${id}?${formatParam}${chunkParam}`;
+    const guestToken = getGuestToken();
+    const gtParam = guestToken ? `&gt=${encodeURIComponent(guestToken)}` : '';
+    return `${proxyUrl}/api/stream/${id}?${formatParam}${chunkParam}${gtParam}`;
   }
 
   // On native Tauri clients (Desktop or Mobile) or when targetServerUrl is set without a web proxy,

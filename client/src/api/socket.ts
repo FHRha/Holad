@@ -16,6 +16,7 @@ import { getBasePath, isJamPath } from '../utils/basePath';
 import { getAudioEngine } from '../audio/AudioEngine';
 import { sanitizeTracks } from '../store/slices/queueSlice';
 import { getCoverArtUrl } from './subsonic';
+import { setGuestToken } from './guestToken';
 
 class JamSocketService {
   private socket: Socket | null = null;
@@ -77,11 +78,20 @@ class JamSocketService {
       this.startHostSync();
     });
 
-    this.socket.on('roomJoined', ({ roomId, role, state }) => {
+    this.socket.on('roomJoined', ({ roomId, role, state, guestToken }) => {
+      if (guestToken) {
+        setGuestToken(guestToken);
+      }
       usePlayerStore.getState().setRoomInfo(roomId, role);
       this.stopHostSync(); // Listeners don't sync state outwards
       // Immediately apply host's state
       this.applySyncState(state);
+    });
+
+    this.socket.on('guestTokenUpdated', ({ guestToken }) => {
+      if (guestToken) {
+        setGuestToken(guestToken);
+      }
     });
 
     this.socket.on('syncStateVersion', (version) => {

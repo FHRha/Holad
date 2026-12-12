@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
-import { app } from '../index.js';
+import { app, isOriginAllowed, rooms } from '../index.js';
 import * as database from '../src/database.js';
 import { getMasterEncryptionKey, decrypt, safeTimingCompare, encrypt } from '../src/db/crypto.js';
+import { signGuestToken, verifyGuestToken, extractGuestToken, trackStreamQuota } from '../src/guestToken.js';
 import nodeCrypto from 'crypto';
 import fs from 'fs';
 
@@ -83,12 +84,11 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
   });
 
   describe('3. Library User Resolution & BOLA / IDOR Protection', () => {
-    it('library tracks route does not trust raw query userId without Subsonic authentication', async () => {
+    it('library tracks route rejects unauthenticated requests without guestToken with 401', async () => {
       const res = await request(app)
         .get('/api/library/tracks?userId=unauthorized_victim_user');
-      expect(res.status).toBe(200);
-      // Because resolvedUser is undefined (not authenticating victim), results are not filtered as victim
-      expect(res.body).toHaveProperty('tracks');
+      expect(res.status).toBe(401);
+      expect(res.body.error).toMatch(/Unauthorized/i);
     });
 
     it('rejects unauthenticated requests (without Subsonic tokens) with 401 Unauthorized', async () => {
@@ -134,7 +134,7 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         .set('x-user', 'legit_user')
         .set('x-token', 'mock_token')
         .set('x-salt', 'mock_salt')
-        .set('x-url', 'http://mock-navidrome.local')
+        .set('x-url', 'http://localhost:4533')
         .send({
           id: plId,
           name: 'Hacked Playlist',
@@ -153,7 +153,7 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         .set('x-user', 'legit_user')
         .set('x-token', 'mock_token')
         .set('x-salt', 'mock_salt')
-        .set('x-url', 'http://mock-navidrome.local');
+        .set('x-url', 'http://localhost:4533');
 
       expect(res.status).toBe(403);
       expect(res.body.error).toMatch(/Permission denied|mismatch/i);
@@ -165,7 +165,7 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         'x-user': 'legit_user',
         'x-token': 'mock_token',
         'x-salt': 'mock_salt',
-        'x-url': 'http://mock-navidrome.local'
+        'x-url': 'http://localhost:4533'
       };
 
       // 1. Create playlist as legit_user
@@ -212,6 +212,277 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         .set(legitAuthHeaders);
       expect(deleteRes.status).toBe(200);
       expect(deleteRes.body.success).toBe(true);
+    });
+
+    it('GET /api/custom-playlists/:id rejects unauthenticated requests with 401', async () => {
+      const res = await request(app).get('/api/custom-playlists/pl-unauth-single-1');
+      expect(res.status).toBe(401);
+      expect(res.body.error).toMatch(/Authentication required/i);
+    });
+  });
+
+  describe('4. GuestToken Signing, Verification & Stream Quota (guestToken.ts)', () => {
+    it('signs and verifies valid guestTokens and rejects tampered or expired tokens', () => {
+      const token = signGuestToken({
+        scope: 'room_cohost',
+        roomId: 'room-123',
+        library: true
+      });
+      const verified = verifyGuestToken(token);
+      expect(verified).not.toBeNull();
+      expect(verified!.scope).toBe('room_cohost');
+      expect(verified!.roomId).toBe('room-123');
+      expect(verified!.library).toBe(true);
+      expect(typeof verified!.jti).toBe('string');
+
+      // Tamper payload
+      const [payloadB64, sigB64] = token.split('.');
+      const tamperedPayload = Buffer.from(
+        JSON.stringify({ ...verified, scope: 'demo', library: true }),
+        'utf8'
+      ).toString('base64url');
+      expect(verifyGuestToken(`${tamperedPayload}.${sigB64}`)).toBeNull();
+      expect(verifyGuestToken(`${payloadB64}.invalid_sig`)).toBeNull();
+
+      // Expired token
+      const expiredToken = signGuestToken({ scope: 'demo', library: true }, -1000);
+      expect(verifyGuestToken(expiredToken)).toBeNull();
+    });
+
+    it('extractGuestToken reads x-guest-token header and gt query param', () => {
+      expect(
+        extractGuestToken({ headers: { 'x-guest-token': 'tok_hdr' }, query: {} } as any)
+      ).toBe('tok_hdr');
+      expect(
+        extractGuestToken({ headers: {}, query: { gt: 'tok_qry' } } as any)
+      ).toBe('tok_qry');
+      expect(
+        extractGuestToken({ headers: {}, query: {} } as any)
+      ).toBeNull();
+    });
+
+    it('trackStreamQuota enforces unique track limit and ignores repeated Range requests for same trackId', () => {
+      const key = `127.0.0.1:quota-test-${Date.now()}`;
+      const limit = 3;
+
+      // Track 1: first request + 5 Range seeks
+      expect(trackStreamQuota(key, 'trk-1', limit)).toEqual({ allowed: true, remaining: 2 });
+      for (let i = 0; i < 5; i++) {
+        expect(trackStreamQuota(key, 'trk-1', limit)).toEqual({ allowed: true, remaining: 2 });
+      }
+
+      // Track 2 and Track 3
+      expect(trackStreamQuota(key, 'trk-2', limit)).toEqual({ allowed: true, remaining: 1 });
+      expect(trackStreamQuota(key, 'trk-3', limit)).toEqual({ allowed: true, remaining: 0 });
+
+      // Existing track still allowed (Range seek)
+      expect(trackStreamQuota(key, 'trk-2', limit)).toEqual({ allowed: true, remaining: 0 });
+
+      // 4th unique track must be rejected
+      expect(trackStreamQuota(key, 'trk-4', limit)).toEqual({ allowed: false, remaining: 0 });
+    });
+  });
+
+  describe('5. Library & Stream Access Control with guestToken', () => {
+    it('enforces guestToken library permissions and 100-item limit cap on /api/library/*', async () => {
+      const listenerToken = signGuestToken({
+        scope: 'room_listener',
+        roomId: 'room-missing',
+        library: false
+      });
+
+      // Listener token (library: false) -> 403
+      for (const ep of ['/api/library/tracks', '/api/library/albums', '/api/library/artists', '/api/library/status']) {
+        const res = await request(app).get(ep).set('x-guest-token', listenerToken);
+        expect(res.status).toBe(403);
+      }
+
+      // Cohost token with non-existent room -> 401
+      const staleCohostToken = signGuestToken({
+        scope: 'room_cohost',
+        roomId: 'nonexistent-room',
+        library: true
+      });
+      const staleRes = await request(app)
+        .get('/api/library/tracks')
+        .set('x-guest-token', staleCohostToken);
+      expect(staleRes.status).toBe(401);
+
+      // Demo token (library: true) -> 200 and limit capped at 100
+      const demoToken = signGuestToken({
+        scope: 'demo',
+        demoSessionId: 'demo-sess-1',
+        library: true
+      });
+      const demoRes = await request(app)
+        .get('/api/library/tracks?limit=500')
+        .set('x-guest-token', demoToken);
+      expect(demoRes.status).toBe(200);
+      expect(demoRes.body.limit).toBe(100);
+    });
+
+    it('POST /api/guest/share-token requires auth and issues a library:false share token', async () => {
+      const unauthRes = await request(app)
+        .post('/api/guest/share-token')
+        .send({ trackId: 'trk-share-1' });
+      expect(unauthRes.status).toBe(401);
+
+      const authRes = await request(app)
+        .post('/api/guest/share-token')
+        .set('x-user', 'legit_user')
+        .set('x-token', 'mock_token')
+        .set('x-salt', 'mock_salt')
+        .set('x-url', 'http://localhost:4533')
+        .send({ trackId: 'trk-share-1', trackIds: ['trk-share-2'] });
+      expect(authRes.status).toBe(200);
+      expect(typeof authRes.body.guestToken).toBe('string');
+
+      const payload = verifyGuestToken(authRes.body.guestToken);
+      expect(payload).not.toBeNull();
+      expect(payload!.scope).toBe('share');
+      expect(payload!.library).toBe(false);
+      expect(payload!.trackIds).toEqual(expect.arrayContaining(['trk-share-1', 'trk-share-2']));
+    });
+
+    it('protects /api/stream/:id with guestToken scope validation and unique-track quota (with Range seeks)', async () => {
+      // Missing guestToken -> 401
+      const unauthStream = await request(app).get('/api/stream/trk-1');
+      expect(unauthStream.status).toBe(401);
+      expect(unauthStream.headers['access-control-allow-origin']).toBeUndefined();
+
+      // Share token for trk-allowed only -> trk-other returns 403
+      const shareToken = signGuestToken({
+        scope: 'share',
+        trackIds: ['trk-allowed'],
+        library: false
+      });
+      const forbiddenShare = await request(app)
+        .get('/api/stream/trk-other')
+        .query({ gt: shareToken });
+      expect(forbiddenShare.status).toBe(403);
+
+      // Room listener token for nonexistent room -> 401
+      const staleRoomToken = signGuestToken({
+        scope: 'room_listener',
+        roomId: 'missing-room',
+        library: false
+      });
+      const staleRoomRes = await request(app)
+        .get('/api/stream/trk-1')
+        .set('x-guest-token', staleRoomToken);
+      expect(staleRoomRes.status).toBe(401);
+
+      // Room listener token with active room & quota limit = 2
+      const roomId = `room-quota-${Date.now()}`;
+      rooms.set(roomId, {
+        hostId: 'host-1',
+        currentTrackId: null,
+        currentTime: 0,
+        isPlaying: false,
+        queue: [],
+        currentIndex: 0,
+        isAutoDjEnabled: false,
+        participants: [],
+        stateVersion: 1
+      });
+      const prevLimit = process.env.GUEST_STREAM_TRACK_LIMIT;
+      process.env.GUEST_STREAM_TRACK_LIMIT = '2';
+
+      try {
+        const roomToken = signGuestToken({
+          scope: 'room_listener',
+          roomId,
+          library: false
+        });
+
+        // Track 1 (multiple Range requests should NOT exhaust limit of 2)
+        const r1 = await request(app)
+          .get('/api/stream/trk-q1')
+          .set('x-guest-token', roomToken)
+          .set('Range', 'bytes=0-1023');
+        expect(r1.status).not.toBe(429);
+        expect(r1.status).not.toBe(401);
+
+        const r1Seek = await request(app)
+          .get('/api/stream/trk-q1')
+          .set('x-guest-token', roomToken)
+          .set('Range', 'bytes=1024-2047');
+        expect(r1Seek.status).not.toBe(429);
+
+        // Track 2 (consumes 2nd slot)
+        const r2 = await request(app)
+          .get('/api/stream/trk-q2')
+          .set('x-guest-token', roomToken);
+        expect(r2.status).not.toBe(429);
+
+        // Track 3 (exceeds unique track limit of 2 -> 429)
+        const r3 = await request(app)
+          .get('/api/stream/trk-q3')
+          .set('x-guest-token', roomToken);
+        expect(r3.status).toBe(429);
+      } finally {
+        rooms.delete(roomId);
+        if (prevLimit === undefined) {
+          delete process.env.GUEST_STREAM_TRACK_LIMIT;
+        } else {
+          process.env.GUEST_STREAM_TRACK_LIMIT = prevLimit;
+        }
+      }
+    });
+  });
+
+  describe('6. Security Headers, X-Powered-By & Dynamic CORS', () => {
+    it('disables X-Powered-By and sets X-Content-Type-Options and X-Frame-Options', async () => {
+      const res = await request(app).get('/api/demo/status');
+      expect(res.status).toBe(200);
+      expect(res.headers['x-powered-by']).toBeUndefined();
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('SAMEORIGIN');
+    });
+
+    it('isOriginAllowed enforces Tauri, same-origin host, and CORS_ORIGIN rules', () => {
+      expect(isOriginAllowed(undefined)).toBe(true);
+      expect(isOriginAllowed('http://tauri.localhost')).toBe(true);
+      expect(isOriginAllowed('https://tauri.localhost')).toBe(true);
+      expect(isOriginAllowed('tauri://localhost')).toBe(true);
+      expect(isOriginAllowed('https://music.example.com', 'music.example.com')).toBe(true);
+      expect(isOriginAllowed('http://localhost:3001', 'localhost:3001')).toBe(true);
+      expect(isOriginAllowed('https://evil.example.com', 'music.example.com')).toBe(false);
+
+      const prevCors = process.env.CORS_ORIGIN;
+      process.env.CORS_ORIGIN = 'https://custom-app.example.org, https://another.example.org';
+      try {
+        expect(isOriginAllowed('https://custom-app.example.org', 'music.example.com')).toBe(true);
+        expect(isOriginAllowed('https://evil.example.com', 'music.example.com')).toBe(false);
+      } finally {
+        if (prevCors === undefined) {
+          delete process.env.CORS_ORIGIN;
+        } else {
+          process.env.CORS_ORIGIN = prevCors;
+        }
+      }
+    });
+
+    it('dynamic CORS middleware allows same-origin and Tauri origins and rejects untrusted origins', async () => {
+      const tauriRes = await request(app)
+        .get('/api/demo/status')
+        .set('Origin', 'tauri://localhost');
+      expect(tauriRes.status).toBe(200);
+      expect(tauriRes.headers['access-control-allow-origin']).toBe('tauri://localhost');
+
+      const sameOriginRes = await request(app)
+        .get('/api/demo/status')
+        .set('Host', 'holad.internal:3001')
+        .set('Origin', 'https://holad.internal:3001');
+      expect(sameOriginRes.status).toBe(200);
+      expect(sameOriginRes.headers['access-control-allow-origin']).toBe('https://holad.internal:3001');
+
+      const evilRes = await request(app)
+        .get('/api/demo/status')
+        .set('Host', 'holad.internal:3001')
+        .set('Origin', 'https://evil.example.com');
+      expect(evilRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(evilRes.status).toBe(500);
     });
   });
 });

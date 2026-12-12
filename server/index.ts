@@ -14,6 +14,7 @@ import { Agent, setGlobalDispatcher } from 'undici';
 import * as database from './src/database.js';
 import { demoManager } from './src/demoManager.js';
 import { librarySyncService } from './src/library/LibrarySyncService.js';
+import { signGuestToken, verifyGuestToken, extractGuestToken, trackStreamQuota } from './src/guestToken.js';
 
 import {
   ConnectRoomManager,
@@ -56,6 +57,8 @@ const normalizedBase = (rawBasePath === '/' || rawBasePath === '')
   : (rawBasePath.startsWith('/') ? rawBasePath : `/${rawBasePath}`).replace(/\/$/, '');
 
 const app: Express = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 const httpServer = createServer(app);
 
 const socketPath = normalizedBase ? `${normalizedBase}/socket.io` : '/socket.io';
@@ -114,6 +117,32 @@ function normalizeSocketUrl(req: any) {
   }
 }
 
+const TAURI_ALLOWED_ORIGINS = new Set([
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'tauri://localhost'
+]);
+
+function isOriginAllowed(origin: string | undefined, hostHeader?: string): boolean {
+  if (!origin) return true;
+  if (TAURI_ALLOWED_ORIGINS.has(origin)) return true;
+
+  const envOrigins = process.env.CORS_ORIGIN?.trim();
+  if (envOrigins) {
+    const allowed = envOrigins.split(',').map((o) => o.trim()).filter(Boolean);
+    if (allowed.includes(origin)) return true;
+  }
+
+  if (hostHeader) {
+    const normalizedHost = hostHeader.split(',')[0]?.trim();
+    if (normalizedHost && (origin === `http://${normalizedHost}` || origin === `https://${normalizedHost}`)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 const corsOriginEnv = process.env.CORS_ORIGIN?.trim();
 const allowedCorsOrigins = corsOriginEnv
   ? corsOriginEnv.split(',').map((o) => o.trim()).filter(Boolean)
@@ -143,7 +172,21 @@ librarySyncService.setIo(io);
 httpServer.prependListener('request', normalizeSocketUrl);
 httpServer.prependListener('upgrade', normalizeSocketUrl);
 
-app.use(cors({ origin: corsOriginOption }));
+app.use(cors((req, callback) => {
+  const origin = req.headers.origin;
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  if (isOriginAllowed(origin, hostHeader)) {
+    callback(null, { origin: true });
+  } else {
+    callback(new Error('Not allowed by CORS'));
+  }
+}));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  next();
+});
 app.use(compression());
 
 // Middleware to support relative routing when hosted under custom base path or /Holad
@@ -341,8 +384,7 @@ const ALLOWED_GUEST_ENDPOINTS = new Set([
   'getLicense',
   'getScanStatus',
   'getScanStatus.view',
-  'stream',
-  'download'
+  'stream'
 ]);
 
 const ALLOWED_AUTH_ENDPOINTS = new Set([
@@ -588,10 +630,14 @@ app.get(['/api/custom-playlists', '/Holad/api/custom-playlists'], async (req, re
   }
 });
 
-app.get(['/api/custom-playlists/:id', '/Holad/api/custom-playlists/:id'], (req, res) => {
+app.get(['/api/custom-playlists/:id', '/Holad/api/custom-playlists/:id'], async (req, res) => {
   const id = req.params.id as string;
   if (!id || typeof id !== 'string' || !PLAYLIST_ID_REGEX.test(id)) {
     return res.status(400).json({ error: 'Invalid ID format' });
+  }
+  const authUser = await resolveAuthUserId(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'Unauthorized: Authentication required' });
   }
   try {
     const playlist = database.getCustomPlaylist(id);
@@ -656,12 +702,19 @@ app.get(['/api/demo/session', '/Holad/api/demo/session'], (req, res) => {
   // Ensure accounts list in server memory includes the active demo account
   navidromeAccounts = database.getNavidromeAccounts();
 
+  const guestToken = signGuestToken({
+    scope: 'demo',
+    demoSessionId: result.session!.sessionId,
+    library: true
+  });
+
   res.json({
     demoMode: true,
     available: true,
     sessionId: result.session!.sessionId,
     slotId: result.session!.slotId,
     guestUserId: result.session!.guestUserId,
+    guestToken,
     account: {
       url: result.session!.account.url,
       user: result.session!.account.user,
@@ -670,6 +723,37 @@ app.get(['/api/demo/session', '/Holad/api/demo/session'], (req, res) => {
     },
     expiresIn: Math.ceil((result.session!.expiresAt - Date.now()) / 1000)
   });
+});
+
+app.post(['/api/guest/share-token', '/Holad/api/guest/share-token'], express.json(), async (req, res) => {
+  const authUser = await resolveAuthUserId(req);
+  if (!authUser) {
+    return res.status(401).json({ error: 'Unauthorized: Authentication required' });
+  }
+
+  const rawTrackIds: string[] = [];
+  if (typeof req.body?.trackId === 'string' && req.body.trackId.trim()) {
+    rawTrackIds.push(req.body.trackId.trim());
+  }
+  if (Array.isArray(req.body?.trackIds)) {
+    for (const item of req.body.trackIds) {
+      if (typeof item === 'string' && item.trim()) {
+        rawTrackIds.push(item.trim());
+      }
+    }
+  }
+
+  const uniqueTrackIds = Array.from(new Set(rawTrackIds));
+  if (uniqueTrackIds.length === 0) {
+    return res.status(400).json({ error: 'trackId or trackIds is required' });
+  }
+
+  const guestToken = signGuestToken({
+    scope: 'share',
+    trackIds: uniqueTrackIds,
+    library: false
+  });
+  return res.json({ guestToken });
 });
 
 app.post(['/api/demo/heartbeat', '/Holad/api/demo/heartbeat'], express.json(), (req, res) => {
@@ -1237,12 +1321,50 @@ const libraryPaths = (endpoint: string) => {
   return paths;
 };
 
+type LibraryAccessResult =
+  | { allowed: true; userId?: string | undefined; isGuest: boolean }
+  | { allowed: false; status: number; error: string };
+
+async function resolveLibraryAccess(req: express.Request): Promise<LibraryAccessResult> {
+  const authUser = await resolveAuthUserId(req);
+  if (authUser) {
+    return { allowed: true, userId: authUser, isGuest: false };
+  }
+
+  const rawToken = extractGuestToken(req);
+  if (!rawToken) {
+    return { allowed: false, status: 401, error: 'Unauthorized: Authentication or guest token required' };
+  }
+
+  const payload = verifyGuestToken(rawToken);
+  if (!payload) {
+    return { allowed: false, status: 401, error: 'Unauthorized: Invalid or expired guest token' };
+  }
+
+  if (!payload.library) {
+    return { allowed: false, status: 403, error: 'Forbidden: Guest token does not grant library access' };
+  }
+
+  if (payload.scope === 'room_cohost' && (!payload.roomId || !rooms.has(payload.roomId))) {
+    return { allowed: false, status: 401, error: 'Unauthorized: Room no longer exists' };
+  }
+
+  return { allowed: true, isGuest: true };
+}
+
 app.get(libraryPaths('tracks'), async (req, res) => {
   try {
+    const access = await resolveLibraryAccess(req);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
+    }
     const { offset, limit, sort, order, search, artistId, artist, albumId, album, genre } = req.query;
-    const resolvedUser = (await resolveAuthUserId(req)) || undefined;
+    const resolvedUser = access.userId;
     const parsedOffset = offset !== undefined ? parseInt(String(offset), 10) : 0;
-    const parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 100;
+    let parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 100;
+    if (access.isGuest) {
+      parsedLimit = Math.min(Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 100), 100);
+    }
 
     const result = database.queryTracks({
       offset: parsedOffset,
@@ -1272,10 +1394,17 @@ app.get(libraryPaths('tracks'), async (req, res) => {
 
 app.get(libraryPaths('albums'), async (req, res) => {
   try {
+    const access = await resolveLibraryAccess(req);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
+    }
     const { offset, limit, sort, order, search, artistId, genre } = req.query;
-    const resolvedUser = (await resolveAuthUserId(req)) || undefined;
+    const resolvedUser = access.userId;
     const parsedOffset = offset !== undefined ? parseInt(String(offset), 10) : 0;
-    const parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 50;
+    let parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 50;
+    if (access.isGuest) {
+      parsedLimit = Math.min(Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 100), 100);
+    }
 
     const result = database.queryAlbums({
       offset: parsedOffset,
@@ -1302,10 +1431,17 @@ app.get(libraryPaths('albums'), async (req, res) => {
 
 app.get(libraryPaths('artists'), async (req, res) => {
   try {
+    const access = await resolveLibraryAccess(req);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
+    }
     const { offset, limit, sort, order, search } = req.query;
-    const resolvedUser = (await resolveAuthUserId(req)) || undefined;
+    const resolvedUser = access.userId;
     const parsedOffset = offset !== undefined ? parseInt(String(offset), 10) : 0;
-    const parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 100;
+    let parsedLimit = limit !== undefined ? parseInt(String(limit), 10) : 100;
+    if (access.isGuest) {
+      parsedLimit = Math.min(Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 100), 100);
+    }
 
     const result = database.queryArtists({
       offset: parsedOffset,
@@ -1330,7 +1466,11 @@ app.get(libraryPaths('artists'), async (req, res) => {
 
 app.get(libraryPaths('status'), async (req, res) => {
   try {
-    const userId = (req.query.userId as string) || (await resolveAuthUserId(req)) || undefined;
+    const access = await resolveLibraryAccess(req);
+    if (!access.allowed) {
+      return res.status(access.status).json({ error: access.error });
+    }
+    const userId = access.userId || (access.isGuest ? undefined : (req.query.userId as string) || undefined);
     const status = librarySyncService.getStatus(userId);
     return res.json(status);
   } catch (err) {
@@ -1916,7 +2056,6 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
 // Helper to pipe audio stream natively without buffering and instruct reverse proxies not to buffer
 function pipeAudioStream(upstreamResponse: Response, req: express.Request, res: express.Response) {
   res.status(upstreamResponse.status);
-  res.set('Access-Control-Allow-Origin', '*');
   res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   // Instruct Nginx, Caddy, Cloudflare and other reverse proxies not to buffer this real-time audio stream
   res.set('X-Accel-Buffering', 'no');
@@ -1958,7 +2097,6 @@ if (normalizedBase && !streamRoutes.includes(`${normalizedBase}/api/stream/:id`)
 }
 
 app.get(streamRoutes, async (req, res) => {
-  res.set('Access-Control-Allow-Origin', '*');
   res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   res.set('X-Accel-Buffering', 'no');
   res.set('Cache-Control', 'no-cache, no-transform');
@@ -2014,6 +2152,39 @@ app.get(streamRoutes, async (req, res) => {
       res.status(500).send('Stream error');
     }
     return;
+  }
+
+  // Require valid guestToken for unauthenticated stream requests
+  const rawToken = extractGuestToken(req);
+  const payload = verifyGuestToken(rawToken);
+  if (!payload) {
+    return res.status(401).json({ error: 'Unauthorized: Valid guest token required' });
+  }
+
+  const trackId = String(id);
+  if (payload.scope === 'demo') {
+    const demoSession = demoManager.isEnabled() && payload.demoSessionId
+      ? (demoManager.getSession(payload.demoSessionId) || demoManager.findSession(payload.demoSessionId))
+      : null;
+    if (!demoSession) {
+      return res.status(401).json({ error: 'Unauthorized: Demo session is not active' });
+    }
+  } else if (payload.scope === 'room_listener' || payload.scope === 'room_cohost') {
+    if (!payload.roomId || !rooms.has(payload.roomId)) {
+      return res.status(401).json({ error: 'Unauthorized: Room no longer exists' });
+    }
+  } else if (payload.scope === 'share') {
+    if (!Array.isArray(payload.trackIds) || !payload.trackIds.includes(trackId)) {
+      return res.status(403).json({ error: 'Forbidden: Track not permitted by share token' });
+    }
+  } else {
+    return res.status(403).json({ error: 'Forbidden: Invalid guest token scope' });
+  }
+
+  const quotaKey = `${req.ip || 'unknown'}:${payload.jti}`;
+  const quota = trackStreamQuota(quotaKey, trackId);
+  if (!quota.allowed) {
+    return res.status(429).json({ error: 'Too many unique tracks streamed by guest session' });
   }
 
   // Use failover for guests
@@ -2692,10 +2863,21 @@ io.on('connection', (socket) => {
         room.participants[existingIndex]!.userId = currentUser.userId;
         room.participants[existingIndex]!.tag = currentUser.tag;
       }
-      socket.emit('roomJoined', { roomId, role: room.participants[existingIndex]!.role, state: room });
+      const role = room.participants[existingIndex]!.role;
+      const guestToken = signGuestToken({
+        scope: role === 'cohost' ? 'room_cohost' : 'room_listener',
+        roomId,
+        library: role === 'cohost'
+      });
+      socket.emit('roomJoined', { roomId, role, state: room, guestToken });
     } else {
       room.participants.push({ id: socket.id, name: guestName, role: 'listener', sessionId, userId: currentUser?.userId, tag: currentUser?.tag });
-      socket.emit('roomJoined', { roomId, role: 'listener', state: room });
+      const guestToken = signGuestToken({
+        scope: 'room_listener',
+        roomId,
+        library: false
+      });
+      socket.emit('roomJoined', { roomId, role: 'listener', state: room, guestToken });
     }
     
     broadcastParticipants(roomId);
@@ -2728,6 +2910,12 @@ io.on('connection', (socket) => {
       if (p && p.id !== room.hostId) {
         p.role = data.role;
         io.to(p.id).emit('roleChanged', data.role);
+        const guestToken = signGuestToken({
+          scope: data.role === 'cohost' ? 'room_cohost' : 'room_listener',
+          roomId: data.roomId,
+          library: data.role === 'cohost'
+        });
+        io.to(p.id).emit('guestTokenUpdated', { guestToken, role: data.role, roomId: data.roomId });
         broadcastParticipants(data.roomId);
       }
     }
@@ -3019,4 +3207,4 @@ httpServer.listen(PORT, () => {
   }
 });
 
-export { app, httpServer, io, navidromeAccounts, librarySyncService };
+export { app, httpServer, io, navidromeAccounts, librarySyncService, isOriginAllowed, rooms };

@@ -3,6 +3,7 @@ import { getHoladServerUrl } from '../utils/serverConfig';
 import { useAuthStore } from '../store/authStore';
 import { getCoverArtUrl } from './subsonic/albums';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import { getGuestToken } from './guestToken';
 
 export interface LibraryTracksParams {
   offset?: number;
@@ -82,6 +83,8 @@ function getAuthHeaders(): Record<string, string> {
   if (token) headers['x-token'] = token;
   if (salt) headers['x-salt'] = salt;
   if (url) headers['x-url'] = url;
+  const guestToken = getGuestToken();
+  if (guestToken) headers['x-guest-token'] = guestToken;
   return headers;
 }
 
