@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
-import { app, httpServer, isOriginAllowed, rooms } from '../index.js';
+import { app, httpServer, isOriginAllowed, rooms, navidromeAccounts } from '../index.js';
 import * as database from '../src/database.js';
 import { getMasterEncryptionKey, decrypt, safeTimingCompare, encrypt } from '../src/db/crypto.js';
 import { signGuestToken, verifyGuestToken, extractGuestToken, trackStreamQuota } from '../src/guestToken.js';
@@ -724,6 +724,53 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       const badCharRes = await request(app)
         .get('/api/guest/standalone-token?type=track&id=bad%2Fid%20here');
       expect(badCharRes.status).toBe(400);
+    });
+
+    it('validateRestAuth allows x-url matching Host/X-Forwarded-Host hostname when navidromeAccounts stores internal Docker URL and rejects unrelated x-url', async () => {
+      const savedAccounts = [...navidromeAccounts];
+      navidromeAccounts.length = 0;
+      navidromeAccounts.push({
+        user: 'test_user',
+        url: 'http://my_navidrome:4533',
+        token: 'mock_token',
+        salt: 'mock_salt'
+      } as any);
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+        if (String(input).includes('/rest/ping.view')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ 'subsonic-response': { status: 'ok' } })
+          } as any;
+        }
+        return { ok: false, status: 500 } as any;
+      });
+
+      try {
+        const allowedRes = await request(app)
+          .get('/api/holad/exclusions/test_user')
+          .set('Host', 'holad.internal')
+          .set('x-user', 'test_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'https://holad.internal/my/navidrome');
+        expect(allowedRes.status).toBe(200);
+
+        const rejectedRes = await request(app)
+          .get('/api/holad/exclusions/test_user')
+          .set('Host', 'holad.internal')
+          .set('x-user', 'test_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'https://evil.example.com');
+        expect(rejectedRes.status).toBe(403);
+      } finally {
+        fetchSpy.mockRestore();
+        navidromeAccounts.length = 0;
+        navidromeAccounts.push(...savedAccounts);
+      }
     });
   });
 });

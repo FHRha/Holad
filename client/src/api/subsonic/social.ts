@@ -1,15 +1,34 @@
 import { buildUrl, fetchWithRetry } from '../subsonic-core';
+import { queuePendingLike } from '../../utils/offlineSocialSync';
 
-export const starItem = async (id: string, isAlbum = false) => {
+export const starItem = async (id: string, isAlbum = false, queueOnError = true): Promise<boolean> => {
   const paramName = isAlbum ? 'albumId' : 'id';
   const url = buildUrl('star', { [paramName]: id });
-  await fetchWithRetry(url);
+  try {
+    await fetchWithRetry(url);
+    return true;
+  } catch (err) {
+    if (queueOnError) {
+      queuePendingLike(id, isAlbum, true);
+      return false;
+    }
+    throw err;
+  }
 };
 
-export const unstarItem = async (id: string, isAlbum = false) => {
+export const unstarItem = async (id: string, isAlbum = false, queueOnError = true): Promise<boolean> => {
   const paramName = isAlbum ? 'albumId' : 'id';
   const url = buildUrl('unstar', { [paramName]: id });
-  await fetchWithRetry(url);
+  try {
+    await fetchWithRetry(url);
+    return true;
+  } catch (err) {
+    if (queueOnError) {
+      queuePendingLike(id, isAlbum, false);
+      return false;
+    }
+    throw err;
+  }
 };
 
 export const fetchStarred = async () => {

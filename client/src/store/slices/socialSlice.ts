@@ -2,7 +2,8 @@ import type { StateCreator } from 'zustand';
 import type { PlayerState } from '../playerStore';
 import { setItemRating } from '../../api/subsonic';
 import { syncToggleExclusion, syncReconcileExclusion, type ExclusionMetaInput } from '../../api/exclusions';
-import { generateTrackFingerprint, generateAlbumFingerprint } from '../../utils/trackFingerprint';
+import { generateTrackFingerprint, generateAlbumFingerprint, isTrackExcluded } from '../../utils/trackFingerprint';
+import { queuePendingExclusion } from '../../utils/offlineSocialSync';
 import { useHoladStore } from '../holadStore';
 import type { Track } from '../../types';
 
@@ -42,23 +43,49 @@ export const createSocialSlice: StateCreator<
     excludedFingerprints: Array.isArray(fingerprints) ? fingerprints : []
   }),
   
-  toggleTrackLike: (id) => set((state) => {
-    const isLiked = state.likedTrackIds.includes(id);
-    return {
-      likedTrackIds: isLiked 
-        ? state.likedTrackIds.filter(t => t !== id)
-        : [...state.likedTrackIds, id]
-    };
-  }),
+  toggleTrackLike: (id) => {
+    let nextLiked = false;
+    set((state) => {
+      const isLiked = state.likedTrackIds.includes(id);
+      nextLiked = !isLiked;
+      return {
+        likedTrackIds: isLiked
+          ? state.likedTrackIds.filter(t => t !== id)
+          : [...state.likedTrackIds, id]
+      };
+    });
+    try {
+      useHoladStore.getState().sendRemoteCommand('likeToggled', {
+        id,
+        isAlbum: false,
+        isLiked: nextLiked
+      });
+    } catch (e) {
+      console.error('[Holad] Failed to send likeToggled over socket:', e);
+    }
+  },
 
-  toggleAlbumLike: (id) => set((state) => {
-    const isLiked = state.likedAlbumIds.includes(id);
-    return {
-      likedAlbumIds: isLiked 
-        ? state.likedAlbumIds.filter(a => a !== id)
-        : [...state.likedAlbumIds, id]
-    };
-  }),
+  toggleAlbumLike: (id) => {
+    let nextLiked = false;
+    set((state) => {
+      const isLiked = state.likedAlbumIds.includes(id);
+      nextLiked = !isLiked;
+      return {
+        likedAlbumIds: isLiked
+          ? state.likedAlbumIds.filter(a => a !== id)
+          : [...state.likedAlbumIds, id]
+      };
+    });
+    try {
+      useHoladStore.getState().sendRemoteCommand('likeToggled', {
+        id,
+        isAlbum: true,
+        isLiked: nextLiked
+      });
+    } catch (e) {
+      console.error('[Holad] Failed to send likeToggled over socket:', e);
+    }
+  },
 
   toggleTrackExclude: (id, meta) => {
     let nextExcluded = false;
@@ -112,9 +139,44 @@ export const createSocialSlice: StateCreator<
           : [...new Set([...state.excludedFingerprints, fingerprint])];
       }
 
+      const isJamGuest = Boolean(state.roomId && state.role !== 'host');
+      let nextQueue = state.queue;
+      let nextOriginalQueue = state.originalQueue;
+      let nextCurrentIndex = state.currentIndex;
+
+      if (nextExcluded && !isJamGuest) {
+        const isExcludedNow = (t: Track) =>
+          isTrackExcluded(t, nextTrackIds, state.excludedAlbumIds, nextFingerprints);
+
+        const curTrack = state.queue[state.currentIndex];
+        const wasCurrentExcluded = Boolean(curTrack && isExcludedNow(curTrack));
+
+        let removedBeforeCurrent = 0;
+        nextQueue = state.queue.filter((t, idx) => {
+          const excluded = isExcludedNow(t);
+          if (excluded && idx < state.currentIndex) {
+            removedBeforeCurrent++;
+          }
+          return !excluded;
+        });
+        nextOriginalQueue = state.originalQueue.filter(t => !isExcludedNow(t));
+
+        if (nextQueue.length === 0) {
+          nextCurrentIndex = -1;
+        } else if (wasCurrentExcluded) {
+          const adjusted = state.currentIndex - removedBeforeCurrent;
+          nextCurrentIndex = Math.min(Math.max(0, adjusted), nextQueue.length - 1);
+        } else if (state.currentIndex >= 0) {
+          nextCurrentIndex = Math.max(0, state.currentIndex - removedBeforeCurrent);
+        }
+      }
+
       return {
         excludedTrackIds: nextTrackIds,
-        excludedFingerprints: nextFingerprints
+        excludedFingerprints: nextFingerprints,
+        queue: nextQueue,
+        originalQueue: nextOriginalQueue,
+        currentIndex: nextCurrentIndex
       };
     });
 
@@ -129,7 +191,16 @@ export const createSocialSlice: StateCreator<
     } catch (e) {
       console.error('[Holad] Failed to send exclusionToggled over socket:', e);
     }
-    syncToggleExclusion(id, 'track', metaPayload).catch(err => console.error(err));
+    syncToggleExclusion(id, 'track', metaPayload)
+      .then((res) => {
+        if (res === null) {
+          queuePendingExclusion(id, 'track', metaPayload);
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+        queuePendingExclusion(id, 'track', metaPayload);
+      });
   },
 
   reconcileTrackExclusion: (newTrackId, fingerprint, oldTrackId) => {
@@ -175,7 +246,17 @@ export const createSocialSlice: StateCreator<
     } catch (e) {
       console.error('[Holad] Failed to send exclusionToggled over socket:', e);
     }
-    syncToggleExclusion(id, 'album', { album: meta?.album, artist: meta?.artist, fingerprint }).catch(err => console.error(err));
+    const albumMeta = { album: meta?.album, artist: meta?.artist, fingerprint };
+    syncToggleExclusion(id, 'album', albumMeta)
+      .then((res) => {
+        if (res === null) {
+          queuePendingExclusion(id, 'album', albumMeta);
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+        queuePendingExclusion(id, 'album', albumMeta);
+      });
   },
 
   setTrackRating: (id, rating) => set((state) => {

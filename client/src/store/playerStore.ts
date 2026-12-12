@@ -58,6 +58,8 @@ export const usePlayerStore = create<PlayerState>()(
           repeatMode: state.repeatMode,
           isAutoDjEnabled: state.isAutoDjEnabled,
           userName: savedUserName,
+          likedTrackIds: state.likedTrackIds,
+          likedAlbumIds: state.likedAlbumIds,
           excludedTrackIds: state.excludedTrackIds,
           excludedAlbumIds: state.excludedAlbumIds,
           excludedFingerprints: state.excludedFingerprints,

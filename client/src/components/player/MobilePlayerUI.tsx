@@ -639,14 +639,14 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button 
-                      onClick={handleLike}
+                      onClick={(e) => { e.stopPropagation(); handleLike(); }}
                       className={`p-2 rounded-full transition-colors active:scale-95 ${isLiked ? 'text-primary' : 'text-secondary hover:text-foreground'}`}
                       aria-label={isLiked ? t('player.tooltip_like_remove', 'Удалить из избранного') : t('player.tooltip_like_add', 'Добавить в избранное')}
                     >
                       <Heart size={22} fill={isLiked ? 'currentColor' : 'none'} />
                     </button>
                     <button 
-                      onClick={() => toggleTrackExclude(currentTrack.id, currentTrack)}
+                      onClick={(e) => { e.stopPropagation(); toggleTrackExclude(currentTrack.id, currentTrack); }}
                       className={`p-2 rounded-full transition-colors active:scale-95 ${isTrackExcluded(currentTrack, excludedTrackIds, excludedAlbumIds, excludedFingerprints) ? 'text-red-500' : 'text-secondary'}`}
                       aria-label={t('player.tooltip_exclude_add', 'Не рекомендовать')}
                     >
@@ -786,13 +786,13 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
                   </div>
                   <div className="flex items-center gap-1">
                     <button 
-                      onClick={handleLike}
+                      onClick={(e) => { e.stopPropagation(); handleLike(); }}
                       className={`p-2 rounded-full transition-colors active:scale-95 flex-shrink-0 ${isLiked ? 'text-primary' : 'text-secondary hover:text-foreground'}`}
                     >
                       <Heart size={24} fill={isLiked ? 'currentColor' : 'none'} />
                     </button>
                     <button 
-                      onClick={() => toggleTrackExclude(currentTrack.id, currentTrack)}
+                      onClick={(e) => { e.stopPropagation(); toggleTrackExclude(currentTrack.id, currentTrack); }}
                       className={`p-2 rounded-full transition-colors active:scale-95 flex-shrink-0 ${isTrackExcluded(currentTrack, excludedTrackIds, excludedAlbumIds, excludedFingerprints) ? 'text-red-500' : 'text-secondary'}`}
                     >
                       <Ban size={24} />

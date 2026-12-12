@@ -411,6 +411,12 @@ export const createQueueSlice: StateCreator<
       audioStore.setBuffered?.(0);
     };
     set((state) => {
+      const isJamGuest = Boolean(state.roomId && state.role !== 'host');
+      const isSkippable = (t?: Track) =>
+        !t ||
+        Boolean(t.isUnavailable) ||
+        (!isJamGuest && isTrackExcluded(t, state.excludedTrackIds, state.excludedAlbumIds, state.excludedFingerprints));
+
       if (state.repeatMode === 'one') {
         resetAudioProgress();
         syncQueueToServer(state.queue, state.currentIndex, state.queueVersion, now, {
@@ -422,7 +428,7 @@ export const createQueueSlice: StateCreator<
       }
       if (state.currentIndex < state.queue.length - 1) {
         let nextIdx = state.currentIndex + 1;
-        while (nextIdx < state.queue.length && state.queue[nextIdx]?.isUnavailable) {
+        while (nextIdx < state.queue.length && isSkippable(state.queue[nextIdx])) {
           nextIdx++;
         }
         if (nextIdx < state.queue.length) {
@@ -435,9 +441,10 @@ export const createQueueSlice: StateCreator<
           }, true, true);
           return { currentIndex: nextIdx, initialPosition: 0, isPlaying: true, playbackUpdatedAt: now, playActionId: state.playActionId + 1, hasActiveOfflinePlayback };
         }
-      } else if (state.repeatMode === 'all') {
+      }
+      if (state.repeatMode === 'all') {
         let firstIdx = 0;
-        while (firstIdx < state.queue.length && state.queue[firstIdx]?.isUnavailable) {
+        while (firstIdx < state.queue.length && isSkippable(state.queue[firstIdx])) {
           firstIdx++;
         }
         if (firstIdx < state.queue.length) {
@@ -466,9 +473,15 @@ export const createQueueSlice: StateCreator<
       audioStore.setBuffered?.(0);
     };
     set((state) => {
+      const isJamGuest = Boolean(state.roomId && state.role !== 'host');
+      const isSkippable = (t?: Track) =>
+        !t ||
+        Boolean(t.isUnavailable) ||
+        (!isJamGuest && isTrackExcluded(t, state.excludedTrackIds, state.excludedAlbumIds, state.excludedFingerprints));
+
       if (state.currentIndex > 0) {
         let prevIdx = state.currentIndex - 1;
-        while (prevIdx >= 0 && state.queue[prevIdx]?.isUnavailable) {
+        while (prevIdx >= 0 && isSkippable(state.queue[prevIdx])) {
           prevIdx--;
         }
         if (prevIdx >= 0) {
@@ -483,7 +496,7 @@ export const createQueueSlice: StateCreator<
         }
       } else if (state.currentIndex === 0 && state.repeatMode === 'all' && state.queue.length > 0) {
         let lastIdx = state.queue.length - 1;
-        while (lastIdx >= 0 && state.queue[lastIdx]?.isUnavailable) {
+        while (lastIdx >= 0 && isSkippable(state.queue[lastIdx])) {
           lastIdx--;
         }
         if (lastIdx >= 0) {

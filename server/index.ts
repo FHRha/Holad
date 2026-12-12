@@ -255,7 +255,7 @@ function safeTimingCompare(a: string | undefined, b: string | undefined): boolea
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function isTargetServerAllowed(urlString: string): boolean {
+function isTargetServerAllowed(urlString: string, allowedHost?: string): boolean {
   try {
     const parsed = new URL(urlString);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -311,6 +311,10 @@ function isTargetServerAllowed(urlString: string): boolean {
     // If no accounts yet, allow localhost and private network for first-time setup
     if (navidromeAccounts.length === 0) {
       return isLocalOrInternal(cleanHost);
+    }
+
+    if (allowedHost && cleanHost === allowedHost.replace(/^\[|\]$/g, '').toLowerCase()) {
+      return true;
     }
 
     // Check against authorized Navidrome account hosts and matching ports
@@ -1128,11 +1132,26 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
     return res.status(401).send('Room mismatch');
   }
 
+  const rawReqHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const firstHost = (Array.isArray(rawReqHost) ? rawReqHost[0] : rawReqHost)?.split(',')[0]?.trim().toLowerCase() || '';
+  let incomingHostname = '';
+  if (firstHost) {
+    try {
+      incomingHostname = new URL(`http://${firstHost}`).hostname.toLowerCase();
+    } catch {
+      incomingHostname = firstHost.replace(/:\d+$/, '');
+    }
+  }
+
   const isWhitelisted = navidromeAccounts.length === 0 || navidromeAccounts.some(a => {
     if (a.user.toLowerCase() !== user.toLowerCase()) return false;
     try {
       const accountUrl = new URL(a.url);
       const reqUrl = new URL(url);
+      const reqHost = reqUrl.hostname.toLowerCase();
+
+      if (incomingHostname && reqHost === incomingHostname) return true;
+
       const accountPort = accountUrl.port || (accountUrl.protocol === 'https:' ? '443' : '80');
       const reqPort = reqUrl.port || (reqUrl.protocol === 'https:' ? '443' : '80');
       if (accountPort !== reqPort) return false;
@@ -1140,7 +1159,6 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
       const isLoopback = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '::1';
       const isPrivateIp = (h: string) => /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)/.test(h);
       const accHost = accountUrl.hostname.toLowerCase();
-      const reqHost = reqUrl.hostname.toLowerCase();
 
       if (accHost === reqHost) return true;
       if ((isLoopback(accHost) && (isLoopback(reqHost) || isPrivateIp(reqHost))) ||
@@ -1153,7 +1171,7 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
     }
   });
 
-  if (!isWhitelisted || !isTargetServerAllowed(url)) {
+  if (!isWhitelisted || !isTargetServerAllowed(url, incomingHostname)) {
     return res.status(403).send('Forbidden: Unauthorized server URL or user');
   }
 

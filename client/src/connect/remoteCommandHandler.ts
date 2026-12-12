@@ -33,6 +33,26 @@ export function handleRemoteCommand(
 ): void {
   const { socket, deviceId, roomId, activeDeviceId, lastPausedAt } = ctx;
 
+  if (command.type === 'likeToggled') {
+    const { id, isAlbum, isLiked } = command.payload || {};
+    if (!id) return;
+    const playerStore = usePlayerStore.getState();
+    if (isAlbum) {
+      const current = playerStore.likedAlbumIds;
+      const updated = isLiked
+        ? [...new Set([...current, id])]
+        : current.filter(a => a !== id);
+      usePlayerStore.setState({ likedAlbumIds: updated });
+    } else {
+      const current = playerStore.likedTrackIds;
+      const updated = isLiked
+        ? [...new Set([...current, id])]
+        : current.filter(t => t !== id);
+      usePlayerStore.setState({ likedTrackIds: updated });
+    }
+    return;
+  }
+
   if (command.type === 'exclusionToggled') {
     const { entityId, entityType, isExcluded, fingerprint } = command.payload || {};
     const playerStore = usePlayerStore.getState();

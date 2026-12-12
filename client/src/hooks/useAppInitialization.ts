@@ -23,6 +23,12 @@ import { useSocialStore } from '../store/socialStore';
 import { useDemoStore } from '../store/demoStore';
 import { getAudioEngine } from '../audio/AudioEngine';
 import { isClientOffline } from '../utils/networkStatus';
+import {
+  flushPendingLikes,
+  hasPendingLikes,
+  flushPendingExclusions,
+  hasPendingOfflineExclusions,
+} from '../utils/offlineSocialSync';
 import type { Track } from '../types';
 
 const applyServerPreferences = (prefs: ServerPreferences | null) => {
@@ -76,14 +82,6 @@ const applyServerIntegrations = (items: ServerIntegrationItem[]) => {
   } else if (yandex || !isClientOffline()) {
     setYandexToken('');
     setUseYandex(false);
-  }
-};
-
-const hasPendingOfflineExclusions = (): boolean => {
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem('holad_pending_offline_exclusions') === 'true';
-  } catch {
-    return false;
   }
 };
 
@@ -266,12 +264,17 @@ export function useAppInitialization() {
     let hydrationFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     if (isAuthenticated) {
-      fetchStarred().then(data => {
-        if (cancelled) return;
-        const trackIds = data.song?.map((t: any) => t.id) || [];
-        const albumIds = data.album?.map((a: any) => a.id) || [];
-        setLikedItems(trackIds, albumIds);
-      }).catch(e => console.error("Failed to fetch starred items", e));
+      flushPendingLikes()
+        .then(() => {
+          if (cancelled || hasPendingLikes()) return;
+          return fetchStarred().then(data => {
+            if (cancelled || hasPendingLikes()) return;
+            const trackIds = data.song?.map((t: any) => t.id) || [];
+            const albumIds = data.album?.map((a: any) => a.id) || [];
+            setLikedItems(trackIds, albumIds);
+          });
+        })
+        .catch(e => console.error("Failed to fetch starred items", e));
 
       fetchPreferences().then(prefs => {
         if (cancelled || !prefs) return;
@@ -282,14 +285,31 @@ export function useAppInitialization() {
       const runDeferredSyncs = () => {
         if (cancelled) return;
 
-        fetchExclusions().then(exclusions => {
-          if (cancelled || !exclusions || hasPendingOfflineExclusions()) return;
-          setExcludedItems(
-            exclusions.excludedTrackIds || [],
-            exclusions.excludedAlbumIds || [],
-            exclusions.excludedFingerprints || []
-          );
-        }).catch(e => console.error("Failed to fetch exclusions", e));
+        flushPendingLikes()
+          .then(() => {
+            if (cancelled || hasPendingLikes()) return;
+            return fetchStarred().then(data => {
+              if (cancelled || hasPendingLikes()) return;
+              const trackIds = data.song?.map((t: any) => t.id) || [];
+              const albumIds = data.album?.map((a: any) => a.id) || [];
+              setLikedItems(trackIds, albumIds);
+            });
+          })
+          .catch(e => console.error("Failed to sync starred items", e));
+
+        flushPendingExclusions()
+          .then(() => {
+            if (cancelled || hasPendingOfflineExclusions()) return;
+            return fetchExclusions().then(exclusions => {
+              if (cancelled || !exclusions || hasPendingOfflineExclusions()) return;
+              setExcludedItems(
+                exclusions.excludedTrackIds || [],
+                exclusions.excludedAlbumIds || [],
+                exclusions.excludedFingerprints || []
+              );
+            });
+          })
+          .catch(e => console.error("Failed to fetch exclusions", e));
 
         syncPendingCustomPlaylists()
           .then(() => fetchUserCustomPlaylistsWithStatus())
@@ -424,16 +444,34 @@ export function useAppInitialization() {
   // Online network listener for synchronizing pending changes
   useEffect(() => {
     const handleOnline = () => {
-      // 1. Synchronize exclusions (Server SSOT unless offline edits are pending)
-      fetchExclusions().then(exclusions => {
-        if (exclusions && !hasPendingOfflineExclusions()) {
-          usePlayerStore.getState().setExcludedItems(
-            exclusions.excludedTrackIds || [],
-            exclusions.excludedAlbumIds || [],
-            exclusions.excludedFingerprints || []
-          );
-        }
-      }).catch(() => {});
+      // 1. Synchronize likes (flush pending offline likes first, then fetch server SSOT)
+      flushPendingLikes()
+        .then(() => {
+          if (hasPendingLikes()) return;
+          return fetchStarred().then(data => {
+            if (hasPendingLikes()) return;
+            const trackIds = data.song?.map((t: any) => t.id) || [];
+            const albumIds = data.album?.map((a: any) => a.id) || [];
+            usePlayerStore.getState().setLikedItems(trackIds, albumIds);
+          });
+        })
+        .catch(() => {});
+
+      // 2. Synchronize exclusions (flush pending offline exclusions first, then fetch server SSOT)
+      flushPendingExclusions()
+        .then(() => {
+          if (hasPendingOfflineExclusions()) return;
+          return fetchExclusions().then(exclusions => {
+            if (exclusions && !hasPendingOfflineExclusions()) {
+              usePlayerStore.getState().setExcludedItems(
+                exclusions.excludedTrackIds || [],
+                exclusions.excludedAlbumIds || [],
+                exclusions.excludedFingerprints || []
+              );
+            }
+          });
+        })
+        .catch(() => {});
 
       // 2. Synchronize history
       syncHistoryWithServer().catch(() => {});
