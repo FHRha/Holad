@@ -110,6 +110,17 @@ To ensure reliable WebSocket connections (Holad Connect) and prevent `Invalid Up
 
 #### If Holad runs under a subpath (`BASE_PATH=/Holad`):
 ```nginx
+# Holad audio streaming (unbuffered with concurrent connection limit)
+location /Holad/api/stream/ {
+    limit_conn stream_conn 4;
+    proxy_pass http://127.0.0.1:4000;
+    include snippets/proxy-params.conf;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
 # Holad Connect and Jam WebSockets
 location /Holad/socket.io/ {
     proxy_pass http://127.0.0.1:4000;
@@ -134,6 +145,17 @@ location = /Holad {
 
 #### If Holad runs at the root of a domain (`BASE_PATH=/`):
 ```nginx
+# Holad audio streaming (unbuffered with concurrent connection limit)
+location /api/stream/ {
+    limit_conn stream_conn 4;
+    proxy_pass http://127.0.0.1:4000;
+    include snippets/proxy-params.conf;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
 # Holad Connect and Jam WebSockets
 location /socket.io/ {
     proxy_pass http://127.0.0.1:4000;
@@ -160,7 +182,21 @@ location / {
 > proxy_set_header X-Real-IP $remote_addr;
 > proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 > proxy_set_header X-Forwarded-Proto $scheme;
+> proxy_set_header X-Forwarded-Host $host;
 > proxy_http_version 1.1;
+> ```
+>
+> **Recommended Nginx security settings:**
+> Inside `http { ... }` (`/etc/nginx/nginx.conf`):
+> ```nginx
+> server_tokens off;
+> limit_conn_zone $binary_remote_addr zone=stream_conn:10m;
+> ```
+> Inside `server { ... }` (for HTTPS):
+> ```nginx
+> add_header X-Content-Type-Options "nosniff" always;
+> add_header X-Frame-Options "SAMEORIGIN" always;
+> add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 > ```
 
 After saving the configuration, run `sudo nginx -t && sudo systemctl restart nginx`.

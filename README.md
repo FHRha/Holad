@@ -110,6 +110,17 @@ curl -sSL https://raw.githubusercontent.com/FHRha/Holad/main/install.sh | bash -
 
 #### Если Holad запущен в подпапке (`BASE_PATH=/Holad`):
 ```nginx
+# Стрим аудио треков Holad (без буферизации и с лимитом одновременных потоков)
+location /Holad/api/stream/ {
+    limit_conn stream_conn 4;
+    proxy_pass http://127.0.0.1:4000;
+    include snippets/proxy-params.conf;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
 # Сокеты Holad Connect и Jam-сессий
 location /Holad/socket.io/ {
     proxy_pass http://127.0.0.1:4000;
@@ -134,6 +145,17 @@ location = /Holad {
 
 #### Если Holad запущен на отдельном домене (`BASE_PATH=/`):
 ```nginx
+# Стрим аудио треков Holad (без буферизации и с лимитом одновременных потоков)
+location /api/stream/ {
+    limit_conn stream_conn 4;
+    proxy_pass http://127.0.0.1:4000;
+    include snippets/proxy-params.conf;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+}
+
 # Сокеты Holad Connect и Jam-сессий
 location /socket.io/ {
     proxy_pass http://127.0.0.1:4000;
@@ -160,7 +182,21 @@ location / {
 > proxy_set_header X-Real-IP $remote_addr;
 > proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 > proxy_set_header X-Forwarded-Proto $scheme;
+> proxy_set_header X-Forwarded-Host $host;
 > proxy_http_version 1.1;
+> ```
+>
+> **Рекомендуемые настройки безопасности Nginx:**
+> В блоке `http { ... }` (`/etc/nginx/nginx.conf`):
+> ```nginx
+> server_tokens off;
+> limit_conn_zone $binary_remote_addr zone=stream_conn:10m;
+> ```
+> В блоке `server { ... }` (для HTTPS):
+> ```nginx
+> add_header X-Content-Type-Options "nosniff" always;
+> add_header X-Frame-Options "SAMEORIGIN" always;
+> add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 > ```
 
 После внесения изменений выполните `sudo nginx -t && sudo systemctl restart nginx`.
