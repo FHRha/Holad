@@ -664,5 +664,16 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
         .get('/socket.io/?EIO=4&transport=polling');
       expect(noOriginSocketRes.status).toBe(200);
     });
+
+    it('GET /api/guest/standalone-token rejects oversized or invalid id with 400', async () => {
+      const longId = 'a'.repeat(300);
+      const longRes = await request(app)
+        .get(`/api/guest/standalone-token?type=track&id=${longId}`);
+      expect(longRes.status).toBe(400);
+
+      const badCharRes = await request(app)
+        .get('/api/guest/standalone-token?type=track&id=bad%2Fid%20here');
+      expect(badCharRes.status).toBe(400);
+    });
   });
 });

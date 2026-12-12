@@ -197,6 +197,8 @@ location / {
 > add_header X-Content-Type-Options "nosniff" always;
 > add_header X-Frame-Options "SAMEORIGIN" always;
 > add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+> # Опционально: CSP (сначала рекомендуется проверить в режиме Report-Only, чтобы не заблокировать внешние обложки или WebSocket)
+> add_header Content-Security-Policy "default-src 'self'; connect-src 'self' wss: https:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self';" always;
 > ```
 
 После внесения изменений выполните `sudo nginx -t && sudo systemctl restart nginx`.

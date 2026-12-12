@@ -820,7 +820,7 @@ app.get(['/api/guest/standalone-token', '/Holad/api/guest/standalone-token'], gu
   const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
   const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
 
-  if (!id || (type !== 'track' && type !== 'album' && type !== 'playlist')) {
+  if (!id || id.length > 256 || !/^[a-zA-Z0-9_\-\.]+$/.test(id) || (type !== 'track' && type !== 'album' && type !== 'playlist')) {
     return res.status(400).json({ error: 'Valid type (track, album, playlist) and id are required' });
   }
 

@@ -197,6 +197,8 @@ location / {
 > add_header X-Content-Type-Options "nosniff" always;
 > add_header X-Frame-Options "SAMEORIGIN" always;
 > add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+> # Optional: CSP (test with Content-Security-Policy-Report-Only first to avoid breaking external cover art or WebSockets)
+> add_header Content-Security-Policy "default-src 'self'; connect-src 'self' wss: https:; img-src 'self' data: blob: https:; media-src 'self' blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self';" always;
 > ```
 
 After saving the configuration, run `sudo nginx -t && sudo systemctl restart nginx`.
