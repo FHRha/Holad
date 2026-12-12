@@ -102,6 +102,7 @@ docker compose up -d
 | `DEMO_MODE` | `false` | Режим публичного интерактивного демо-показа (прозрачный вход без пароля, скрытая кнопка выхода, изолированный пул гостевых слотов) |
 | `DEMO_POOL_SIZE` | `25` | Максимальное количество одновременных гостей демо-сервера |
 | `DEMO_SESSION_MINUTES` | `30` | Время жизни сессии гостя в минутах (автоматически продлевается фоновым heartbeat) |
+| `GUEST_STREAM_TRACK_LIMIT` | `25` | Почасовой лимит уникальных треков с одного IP для гостевых/демо/share токенов (не действует в Jam-комнатах с авторизованным хостом) |
 
 ---
 
@@ -339,6 +340,7 @@ services:
       - DEMO_MODE=true
       - DEMO_POOL_SIZE=25
       - DEMO_SESSION_MINUTES=30
+      - GUEST_STREAM_TRACK_LIMIT=25
       # Учётные данные Navidrome для демо-показа:
       - NAVIDROME_URL=https://music.yourdomain.com
       - NAVIDROME_USER=demo_visitor

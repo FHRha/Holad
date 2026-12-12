@@ -2313,6 +2313,7 @@ app.get(streamRoutes, async (req, res) => {
   }
 
   const trackId = String(id);
+  let skipStreamQuota = false;
   if (payload.scope === 'demo') {
     const demoSession = demoManager.isEnabled() && payload.demoSessionId
       ? (demoManager.getSession(payload.demoSessionId) || demoManager.findSession(payload.demoSessionId))
@@ -2320,9 +2321,25 @@ app.get(streamRoutes, async (req, res) => {
     if (!demoSession) {
       return res.status(401).json({ error: 'Unauthorized: Demo session is not active' });
     }
-  } else if (payload.scope === 'room_listener' || payload.scope === 'room_cohost') {
-    if (!payload.roomId || !rooms.has(payload.roomId)) {
-      return res.status(401).json({ error: 'Unauthorized: Room no longer exists' });
+  } else if (payload.scope === 'room_listener') {
+    const room = payload.roomId ? rooms.get(payload.roomId) : undefined;
+    if (!room) {
+      return res.status(401).json({ error: 'Unauthorized: Jam room no longer active' });
+    }
+    if (room.isHostAuthenticated) {
+      const inRoom = room.currentTrackId === trackId || (Array.isArray(room.queue) && room.queue.some((t: any) => t?.id === trackId));
+      if (!inRoom) {
+        return res.status(403).json({ error: 'Forbidden: Track is not in active Jam room queue' });
+      }
+      skipStreamQuota = true;
+    }
+  } else if (payload.scope === 'room_cohost') {
+    const room = payload.roomId ? rooms.get(payload.roomId) : undefined;
+    if (!room) {
+      return res.status(401).json({ error: 'Unauthorized: Jam room no longer active' });
+    }
+    if (room.isHostAuthenticated) {
+      skipStreamQuota = true;
     }
   } else if (payload.scope === 'share') {
     if (!Array.isArray(payload.trackIds) || !payload.trackIds.includes(trackId)) {
@@ -2332,10 +2349,12 @@ app.get(streamRoutes, async (req, res) => {
     return res.status(403).json({ error: 'Forbidden: Invalid guest token scope' });
   }
 
-  const quotaKey = `guest_stream:${req.ip || 'unknown'}`;
-  const quota = trackStreamQuota(quotaKey, trackId);
-  if (!quota.allowed) {
-    return res.status(429).json({ error: 'Too many unique tracks streamed by guest session' });
+  if (!skipStreamQuota) {
+    const quotaKey = `guest_stream:${req.ip || 'unknown'}`;
+    const quota = trackStreamQuota(quotaKey, trackId);
+    if (!quota.allowed) {
+      return res.status(429).json({ error: 'Too many unique tracks streamed by guest session' });
+    }
   }
 
   // Use failover for guests
@@ -2375,6 +2394,7 @@ interface Room {
   repeatMode?: 'none' | 'all' | 'one';
   lastTrackChangeTime?: number;
   hostAudioMode?: 'speaker_dj' | 'synced_audio';
+  isHostAuthenticated?: boolean;
 }
 
 const rooms = new Map<string, Room>();
@@ -2931,9 +2951,11 @@ io.on('connection', (socket) => {
     socket.join(roomId);
     
     let hostUser = socketToUser.get(socket.id);
+    let isAuthenticatedHost = Boolean(hostUser);
     if (demoManager.isEnabled()) {
       const dSession = demoSessionId ? demoManager.getSession(demoSessionId) : null;
       if (dSession) {
+        isAuthenticatedHost = false;
         const guestName = `Гость #${dSession.slotId}`;
         const userRecord = database.ensureUserWithTag(dSession.guestUserId, guestName);
         registerUserPresence(socket, userRecord.user_id, userRecord.username, userRecord.tag);
@@ -2955,7 +2977,8 @@ io.on('connection', (socket) => {
       isAutoDjEnabled: false,
       stateVersion: 0,
       participants: [{ id: socket.id, name: hostName, role: 'host', sessionId, userId: hostUser?.userId, tag: hostUser?.tag }],
-      lastTrackChangeTime: 0
+      lastTrackChangeTime: 0,
+      isHostAuthenticated: isAuthenticatedHost
     };
     rooms.set(roomId, newRoom);
     

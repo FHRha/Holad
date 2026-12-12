@@ -588,6 +588,56 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       }
     });
 
+    it('exempts authenticated-host Jam room listeners from trackStreamQuota for queued tracks and rejects unqueued tracks with 403', async () => {
+      const roomId = `room-auth-exempt-${Date.now()}`;
+      const queue = Array.from({ length: 30 }, (_, i) => ({ id: `trk-auth-queue-${i + 1}` }));
+      rooms.set(roomId, {
+        hostId: 'host-auth',
+        isHostAuthenticated: true,
+        currentTrackId: 'trk-auth-current',
+        currentTime: 0,
+        isPlaying: true,
+        queue,
+        currentIndex: 0,
+        isAutoDjEnabled: false,
+        participants: [],
+        stateVersion: 1
+      });
+
+      try {
+        const listenerToken = signGuestToken({
+          scope: 'room_listener',
+          roomId,
+          library: false
+        });
+
+        // Stream >25 unique tracks from room.queue + currentTrackId -> must never hit 429 or 403 or 401
+        for (let i = 1; i <= 30; i++) {
+          const res = await request(app)
+            .get(`/api/stream/trk-auth-queue-${i}`)
+            .set('x-guest-token', listenerToken);
+          expect(res.status).not.toBe(429);
+          expect(res.status).not.toBe(403);
+          expect(res.status).not.toBe(401);
+        }
+
+        const currentRes = await request(app)
+          .get('/api/stream/trk-auth-current')
+          .set('x-guest-token', listenerToken);
+        expect(currentRes.status).not.toBe(429);
+        expect(currentRes.status).not.toBe(403);
+        expect(currentRes.status).not.toBe(401);
+
+        // Track not in room.queue or currentTrackId -> 403
+        const forbiddenRes = await request(app)
+          .get('/api/stream/trk-not-in-room-queue')
+          .set('x-guest-token', listenerToken);
+        expect(forbiddenRes.status).toBe(403);
+      } finally {
+        rooms.delete(roomId);
+      }
+    });
+
     it('isOriginAllowed enforces Tauri, same-origin host, and CORS_ORIGIN rules', () => {
       expect(isOriginAllowed(undefined)).toBe(true);
       expect(isOriginAllowed('http://tauri.localhost')).toBe(true);

@@ -102,6 +102,7 @@ docker compose up -d
 | `DEMO_MODE` | `false` | Enable public interactive demo mode (transparent zero-click login, hidden logout, managed guest pool) |
 | `DEMO_POOL_SIZE` | `25` | Maximum number of concurrent demo visitors |
 | `DEMO_SESSION_MINUTES` | `30` | Guest session lease TTL in minutes (extended automatically via background heartbeat) |
+| `GUEST_STREAM_TRACK_LIMIT` | `25` | Hourly unique track streaming limit per IP for guest/demo/share tokens (exempt in authenticated-host Jam rooms) |
 
 ---
 
@@ -339,6 +340,7 @@ services:
       - DEMO_MODE=true
       - DEMO_POOL_SIZE=25
       - DEMO_SESSION_MINUTES=30
+      - GUEST_STREAM_TRACK_LIMIT=25
       # Navidrome demo showcase credentials:
       - NAVIDROME_URL=https://music.yourdomain.com
       - NAVIDROME_USER=demo_visitor

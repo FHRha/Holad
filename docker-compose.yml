@@ -26,6 +26,9 @@ services:
       - BACKUP_INTERVAL_HOURS=24
       - BACKUP_RETENTION_DAYS=7
 
+      # [Optional] Hourly unique track streaming limit per IP for guest/demo/share tokens (default: 25; exempt for authenticated-host Jam rooms)
+      - GUEST_STREAM_TRACK_LIMIT=25
+
       # [Optional] Headless pre-configuration for Navidrome / Subsonic server
       # - NAVIDROME_URL=https://music.example.com
       # - NAVIDROME_USER=your_user
