@@ -773,4 +773,96 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       }
     });
   });
+
+  describe('7. Listening Stats Security & Input Hardening', () => {
+    it('rejects unauthenticated GET /api/holad/stats/:roomId with 401', async () => {
+      const res = await request(app).get('/api/holad/stats/some_room');
+      expect(res.status).toBe(401);
+    });
+
+    it('validates period and localDate query parameters on GET /api/holad/stats/:roomId', async () => {
+      const savedAccounts = [...navidromeAccounts];
+      navidromeAccounts.length = 0;
+      navidromeAccounts.push({
+        user: 'stats_sec_user',
+        url: 'http://localhost:4533',
+        token: 'mock_token',
+        salt: 'mock_salt'
+      } as any);
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+        if (String(input).includes('/rest/ping.view')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ 'subsonic-response': { status: 'ok' } })
+          } as any;
+        }
+        return { ok: false, status: 500 } as any;
+      });
+
+      try {
+        const badPeriod = await request(app)
+          .get('/api/holad/stats/stats_sec_user?period=14')
+          .set('x-user', 'stats_sec_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'http://localhost:4533');
+        expect(badPeriod.status).toBe(400);
+
+        const badDate = await request(app)
+          .get('/api/holad/stats/stats_sec_user?period=7&localDate=2026-13-99')
+          .set('x-user', 'stats_sec_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'http://localhost:4533');
+        expect(badDate.status).toBe(400);
+
+        const validRes = await request(app)
+          .get('/api/holad/stats/stats_sec_user?period=30')
+          .set('x-user', 'stats_sec_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'http://localhost:4533');
+        expect(validRes.status).toBe(200);
+        expect(validRes.body).toHaveProperty('totalPlays');
+        expect(validRes.body).toHaveProperty('streak');
+
+        const hugeBatch = Array.from({ length: 5001 }, (_, i) => ({
+          id: `trk_${i}`,
+          title: `T${i}`,
+          playedAt: Date.now()
+        }));
+        const batchRes = await request(app)
+          .post('/api/holad/history/stats_sec_user')
+          .set('x-user', 'stats_sec_user')
+          .set('x-token', 'mock_token')
+          .set('x-salt', 'mock_salt')
+          .set('x-url', 'http://localhost:4533')
+          .send(hugeBatch);
+        expect(batchRes.status).toBe(400);
+      } finally {
+        fetchSpy.mockRestore();
+        navidromeAccounts.length = 0;
+        navidromeAccounts.push(...savedAccounts);
+      }
+    });
+
+    it('prevents local_date poisoning and clamps duration to [0, 86400]', () => {
+      const now = Date.now();
+      const expectedYmd = new Date(now).toISOString().slice(0, 10);
+
+      // Poisoned far-future and far-past dates must fall back to fallbackTs UTC date
+      expect(database.sanitizeLocalDate('2099-01-01', now)).toBe(expectedYmd);
+      expect(database.sanitizeLocalDate('1999-12-31', now)).toBe(expectedYmd);
+      expect(database.sanitizeLocalDate('invalid-date', now)).toBe(expectedYmd);
+
+      // Duration clamping
+      expect(database.clampDuration(-50)).toBe(0);
+      expect(database.clampDuration(NaN)).toBe(0);
+      expect(database.clampDuration(9999999)).toBe(86400);
+      expect(database.clampDuration(123.6)).toBe(124);
+    });
+  });
 });

@@ -741,6 +741,11 @@ const guestShareTokenRateLimiter = createRateLimiter(
   30,
   'Too many share token requests. Please wait a minute and try again.'
 );
+const statsRateLimiter = createRateLimiter(
+  60 * 1000,
+  120,
+  'Too many stats requests'
+);
 
 app.get(['/api/demo/session', '/Holad/api/demo/session'], demoSessionRateLimiter, (req, res) => {
   if (!demoManager.isEnabled()) {
@@ -1213,6 +1218,9 @@ app.post('/api/holad/history/:roomId', validateRestAuth, express.json({ limit: '
 
   try {
     if (Array.isArray(body)) {
+      if (body.length > 5000) {
+        return res.status(400).json({ error: 'History batch exceeds maximum of 5000 entries' });
+      }
       const formattedEntries = body.map((item: any) => ({
         song_id: item.id || item.song_id,
         title: item.title || '',
@@ -1222,7 +1230,8 @@ app.post('/api/holad/history/:roomId', validateRestAuth, express.json({ limit: '
         artist_id: item.artistId || item.artist_id,
         duration: item.duration || 0,
         cover_art: item.coverArt || item.cover_art,
-        played_at: item.playedAt || item.played_at || Date.now()
+        played_at: item.playedAt || item.played_at || Date.now(),
+        local_date: item.localDate || item.local_date
       })).filter(item => Boolean(item.song_id));
 
       database.addHistoryBatch(roomId, formattedEntries);
@@ -1236,7 +1245,8 @@ app.post('/api/holad/history/:roomId', validateRestAuth, express.json({ limit: '
         artist_id: body.artistId || body.artist_id,
         duration: body.duration || 0,
         cover_art: body.coverArt || body.cover_art,
-        played_at: body.playedAt || body.played_at || Date.now()
+        played_at: body.playedAt || body.played_at || Date.now(),
+        local_date: body.localDate || body.local_date
       };
       if (entry.song_id) {
         database.addHistoryEntry(roomId, entry);
@@ -1250,6 +1260,37 @@ app.post('/api/holad/history/:roomId', validateRestAuth, express.json({ limit: '
   } catch (error) {
     console.error(`[Holad] Failed to save history for room ${roomId}:`, error);
     res.status(500).send('Error saving history');
+  }
+});
+
+app.get(['/api/holad/stats/:roomId', '/Holad/api/holad/stats/:roomId'], statsRateLimiter, validateRestAuth, (req, res) => {
+  const roomId = (req.params.roomId as string || '').trim().toLowerCase();
+  const rawPeriod = req.query.period;
+  const rawLocalDate = req.query.localDate;
+
+  let periodDays: 7 | 30 | 90 | null = 7;
+  if (rawPeriod !== undefined) {
+    if (rawPeriod === '7') periodDays = 7;
+    else if (rawPeriod === '30') periodDays = 30;
+    else if (rawPeriod === '90') periodDays = 90;
+    else if (rawPeriod === 'all') periodDays = null;
+    else return res.status(400).json({ error: 'Invalid period parameter. Expected 7, 30, 90, or all.' });
+  }
+
+  let localDate: string | undefined;
+  if (rawLocalDate !== undefined) {
+    if (typeof rawLocalDate !== 'string' || !database.LOCAL_DATE_REGEX.test(rawLocalDate)) {
+      return res.status(400).json({ error: 'Invalid localDate parameter. Expected YYYY-MM-DD.' });
+    }
+    localDate = rawLocalDate;
+  }
+
+  try {
+    const stats = database.getUserStats(roomId, periodDays, localDate);
+    res.json(stats);
+  } catch (error) {
+    console.error(`[Holad] Failed to fetch stats for room ${roomId}:`, error);
+    res.status(500).json({ error: 'Error fetching stats' });
   }
 });
 

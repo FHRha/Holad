@@ -1,8 +1,20 @@
 import { getHoladServerUrl } from '../utils/serverConfig';
 import { useAuthStore } from '../store/authStore';
-import { useHistoryStore, type PlayHistoryEntry } from '../store/historyStore';
+import { useHistoryStore, formatLocalDate, type PlayHistoryEntry } from '../store/historyStore';
 import type { Track } from '../types';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+
+export { formatLocalDate };
+
+export interface UserStats {
+  totalPlays: number;
+  totalListeningSeconds: number;
+  uniqueArtists: number;
+  streak: number;
+  topArtists: { key: string; count: number }[];
+  topTracks: { key: string; count: number }[];
+  topAlbums: { key: string; count: number }[];
+}
 
 const getHeaders = () => {
   const { user, token, salt, url } = useAuthStore.getState();
@@ -38,7 +50,8 @@ export async function pushHistoryEntry(track: Track, playedAt: number): Promise<
       artistId: track.artistId,
       duration: track.duration,
       coverArt: track.coverArt,
-      playedAt
+      playedAt,
+      local_date: formatLocalDate(playedAt)
     };
 
     const res = await fetchWithTimeout(`${getHoladServerUrl()}/api/holad/history/${encodeURIComponent(user)}`, {
@@ -70,10 +83,15 @@ export async function pushHistoryBatch(entries: PlayHistoryEntry[]): Promise<boo
   if (!isAuthenticated || !user || !Array.isArray(entries) || entries.length === 0) return false;
 
   try {
+    const payload = entries.map(entry => ({
+      ...entry,
+      local_date: formatLocalDate(entry.playedAt)
+    }));
+
     const res = await fetchWithTimeout(`${getHoladServerUrl()}/api/holad/history/${encodeURIComponent(user)}`, {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify(entries),
+      body: JSON.stringify(payload),
       timeoutMs: 8000
     });
 
@@ -126,6 +144,38 @@ export async function fetchHistoryDeltaWithStatus(
 export async function fetchHistoryDelta(since?: number, limit = 500): Promise<PlayHistoryEntry[]> {
   const { entries } = await fetchHistoryDeltaWithStatus(since, limit);
   return entries;
+}
+
+/**
+ * Fetches aggregated user listening statistics from the server.
+ */
+export async function fetchUserStats(
+  period: 7 | 30 | 90 | null,
+  localDate: string = formatLocalDate()
+): Promise<UserStats | null> {
+  const { user, isAuthenticated } = useAuthStore.getState();
+  if (!isAuthenticated || !user) return null;
+
+  try {
+    const periodParam = period === null ? 'all' : period;
+    const res = await fetchWithTimeout(
+      `${getHoladServerUrl()}/api/holad/stats/${encodeURIComponent(user)}?period=${periodParam}&localDate=${encodeURIComponent(localDate)}`,
+      {
+        method: 'GET',
+        headers: getHeaders(),
+        timeoutMs: 8000
+      }
+    );
+
+    if (!res.ok) {
+      return null;
+    }
+
+    return (await res.json()) as UserStats;
+  } catch (error) {
+    console.warn('[History API] Failed to fetch user stats:', error);
+    return null;
+  }
 }
 
 /**

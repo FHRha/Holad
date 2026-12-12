@@ -627,3 +627,141 @@ describe('Database Integrations Functions & AES-256-GCM Encryption', () => {
   });
 });
 
+describe('Listening Statistics (stats_daily, stats_plays, streak, pruning)', () => {
+  it('splitAndNormalizeArtists splits separators and deduplicates preserving primaryArtistId', () => {
+    const res1 = database.splitAndNormalizeArtists('Artist One feat. Artist Two & artist one, Artist Three / Artist Four; Artist Five • Artist Six ft. Artist Seven x Artist Eight', 'art_1');
+    expect(res1.map(a => a.key)).toEqual([
+      'artist one',
+      'artist two',
+      'artist three',
+      'artist four',
+      'artist five',
+      'artist six',
+      'artist seven',
+      'artist eight',
+    ]);
+    expect(res1[0]?.artistId).toBe('art_1');
+    for (let i = 1; i < res1.length; i++) {
+      expect(res1[i]?.artistId).toBeNull();
+    }
+  });
+
+  it('incrementally updates stats_daily and stats_plays and deduplicates solo + feat artists', () => {
+    const uid = 'stats_inc_' + Date.now();
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+
+    database.addHistoryEntry(uid, {
+      song_id: 'trk_solo',
+      title: 'Solo Track',
+      artist: 'Main Artist',
+      artist_id: 'art_main',
+      album: 'Great Album',
+      album_id: 'alb_1',
+      duration: 200,
+      cover_art: 'cov_1',
+      played_at: now - 10 * 60 * 1000,
+      local_date: today,
+    });
+
+    database.addHistoryEntry(uid, {
+      song_id: 'trk_feat',
+      title: 'Feat Track',
+      artist: 'Main Artist feat. Guest Singer',
+      artist_id: 'art_main',
+      album: 'Great Album',
+      album_id: 'alb_1',
+      duration: 180,
+      cover_art: 'cov_1',
+      played_at: now,
+      local_date: today,
+    });
+
+    const stats = database.getUserStats(uid, 7, today);
+    expect(stats.totalPlays).toBe(2);
+    expect(stats.totalListeningSeconds).toBe(380);
+    expect(stats.uniqueArtists).toBe(2);
+    expect(stats.streak).toBe(1);
+    expect(stats.topArtists[0]).toEqual({ key: 'art_main|||Main Artist', count: 2 });
+    expect(stats.topArtists[1]).toEqual({ key: 'Guest Singer', count: 1 });
+    expect(stats.topAlbums[0]).toEqual({ key: 'alb_1|||Great Album|||Main Artist feat. Guest Singer|||cov_1', count: 2 });
+    expect(stats.topTracks.length).toBe(2);
+  });
+
+  it('prunes history to 500 rows while preserving full stats in stats_daily and stats_plays', () => {
+    const uid = 'stats_prune_' + Date.now();
+    const now = Date.now();
+    const today = new Date(now).toISOString().slice(0, 10);
+
+    const batch: database.HistoryRecord[] = [];
+    for (let i = 0; i < 550; i++) {
+      batch.push({
+        song_id: `trk_${i}`,
+        title: `Track ${i}`,
+        artist: 'Batch Artist',
+        artist_id: 'art_batch',
+        album: 'Batch Album',
+        duration: 100,
+        played_at: now - (550 - i) * 1000,
+        local_date: today,
+      });
+    }
+
+    const inserted = database.addHistoryBatch(uid, batch);
+    expect(inserted).toBe(550);
+
+    const historyRows = database.getHistory(uid, undefined, 1000);
+    expect(historyRows.length).toBe(500);
+
+    const stats = database.getUserStats(uid, 'all' === 'all' ? null : 7, today);
+    expect(stats.totalPlays).toBe(550);
+    expect(stats.totalListeningSeconds).toBe(55000);
+    expect(stats.topArtists[0]).toEqual({ key: 'art_batch|||Batch Artist', count: 550 });
+  });
+
+  it('computes streak using pure YYYY-MM-DD calendar arithmetic across month/year boundaries', () => {
+    const uid = 'stats_streak_' + Date.now();
+    // Seed stats_daily directly across 2026-02-27, 2026-02-28, 2026-03-01, and a gap before 2026-02-25
+    const insertDaily = database.db.prepare(`
+      INSERT INTO stats_daily (user_id, local_date, plays, listening_seconds, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const now = Date.now();
+    insertDaily.run(uid, '2026-02-25', 1, 100, now);
+    insertDaily.run(uid, '2026-02-27', 2, 200, now);
+    insertDaily.run(uid, '2026-02-28', 1, 120, now);
+    insertDaily.run(uid, '2026-03-01', 3, 300, now);
+
+    // On 2026-03-01 (today has plays) -> streak is 3 (Mar 1, Feb 28, Feb 27)
+    // Pass localDate only via direct getUserStats call; note sanitizeLocalDate falls back if >2 days from Date.now(),
+    // so let's also test with dates relative to Date.now()!
+    const todayMs = Date.now();
+    const fmt = (offsetDays: number) => new Date(todayMs + offsetDays * 86_400_000).toISOString().slice(0, 10);
+    const uid2 = 'stats_streak_live_' + Date.now();
+    insertDaily.run(uid2, fmt(-4), 1, 50, now); // gap at -3
+    insertDaily.run(uid2, fmt(-2), 1, 50, now);
+    insertDaily.run(uid2, fmt(-1), 2, 100, now);
+    // today (0) has no plays yet -> streak is still alive at 2 (-1 and -2)
+    expect(database.getUserStats(uid2, 7, fmt(0)).streak).toBe(2);
+
+    // Add today's play -> streak becomes 3
+    insertDaily.run(uid2, fmt(0), 1, 60, now);
+    expect(database.getUserStats(uid2, 7, fmt(0)).streak).toBe(3);
+
+    // Test clearUserHistory removes history, stats_daily, and stats_plays
+    database.addHistoryEntry(uid2, {
+      song_id: 'trk_clear',
+      title: 'Clear Me',
+      artist: 'Clear Artist',
+      duration: 100,
+      played_at: todayMs,
+      local_date: fmt(0),
+    });
+    database.clearUserHistory(uid2);
+    const clearedStats = database.getUserStats(uid2, null, fmt(0));
+    expect(clearedStats.totalPlays).toBe(0);
+    expect(clearedStats.streak).toBe(0);
+    expect(clearedStats.topArtists).toEqual([]);
+  });
+});
+

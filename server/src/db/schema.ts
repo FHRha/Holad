@@ -1,4 +1,10 @@
 import { db, type SqliteDatabase } from './connection.js';
+import {
+  clampDuration,
+  clampPlayedAt,
+  formatUtcYmd,
+  recordStatsPlay,
+} from './tables/historyTable.js';
 
 export function initSchema(database: SqliteDatabase = db): void {
   // Initialize tables
@@ -206,6 +212,38 @@ export function initSchema(database: SqliteDatabase = db): void {
       error TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS stats_daily (
+      user_id TEXT NOT NULL,
+      local_date TEXT NOT NULL,
+      plays INTEGER NOT NULL DEFAULT 0,
+      listening_seconds INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, local_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS stats_plays (
+      user_id TEXT NOT NULL,
+      period TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_key TEXT NOT NULL,
+      entity_id TEXT,
+      title TEXT NOT NULL,
+      subtitle TEXT,
+      cover_art TEXT,
+      play_count INTEGER NOT NULL DEFAULT 0,
+      listening_seconds INTEGER NOT NULL DEFAULT 0,
+      last_played_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, period, entity_type, entity_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_stats_plays_lookup
+      ON stats_plays(user_id, entity_type, period, play_count DESC);
+
   `);
 
   // Safely migrate existing users table if columns are missing
@@ -383,6 +421,88 @@ export function initSchema(database: SqliteDatabase = db): void {
   } catch (err) {
     console.error('Failed to migrate integrations table columns:', err);
   }
+
+  // One-time migration from history table to stats_daily & stats_plays
+  migrateStatsV1(database);
+}
+
+export function migrateStatsV1(database: SqliteDatabase = db): void {
+  const runMigration = database.transaction(() => {
+    const migrated = database
+      .prepare("SELECT value FROM schema_meta WHERE key = 'stats_v1_migrated'")
+      .get() as { value: string } | undefined;
+    if (migrated) return;
+
+    const rows = database
+      .prepare(
+        `SELECT user_id, song_id, title, artist, album, album_id, artist_id, duration, cover_art, played_at
+         FROM history
+         ORDER BY played_at ASC`
+      )
+      .all() as Array<{
+        user_id: string;
+        song_id: string;
+        title: string | null;
+        artist: string | null;
+        album: string | null;
+        album_id: string | null;
+        artist_id: string | null;
+        duration: number | null;
+        cover_art: string | null;
+        played_at: number | string;
+      }>;
+
+    const usersSeen = new Set<string>();
+    const now = Date.now();
+
+    for (const row of rows) {
+      const uid = (row.user_id || '').trim().toLowerCase();
+      if (!uid || !row.song_id) continue;
+      usersSeen.add(uid);
+
+      const rawPlayedAt =
+        typeof row.played_at === 'number'
+          ? row.played_at
+          : new Date(row.played_at).getTime();
+      const playedAt = clampPlayedAt(rawPlayedAt, now);
+      const duration = clampDuration(row.duration);
+      const localDate = formatUtcYmd(playedAt);
+
+      recordStatsPlay(
+        database,
+        uid,
+        {
+          song_id: row.song_id,
+          title: row.title || '',
+          artist: row.artist || '',
+          album: row.album || '',
+          album_id: row.album_id,
+          artist_id: row.artist_id,
+          cover_art: row.cover_art,
+        },
+        playedAt,
+        localDate,
+        duration,
+        now
+      );
+    }
+
+    const pruneStmt = database.prepare(`
+      DELETE FROM history
+      WHERE user_id = ? AND rowid NOT IN (
+        SELECT rowid FROM history WHERE user_id = ? ORDER BY played_at DESC LIMIT 500
+      )
+    `);
+    for (const uid of usersSeen) {
+      pruneStmt.run(uid, uid);
+    }
+
+    database
+      .prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('stats_v1_migrated', '1')")
+      .run();
+  });
+
+  runMigration();
 }
 
 // Automatically init schema when this module is loaded

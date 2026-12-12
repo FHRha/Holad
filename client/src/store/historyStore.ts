@@ -40,8 +40,8 @@ export const useHistoryStore = create<HistoryState>()(
             playedAt: now,
           };
 
-          // Keep up to 5000 recent plays
-          const newHistory = [newEntry, ...state.history].slice(0, 5000);
+          // Keep up to 500 recent plays
+          const newHistory = [newEntry, ...state.history].slice(0, 500);
 
           let nextPending = state.pendingOfflineHistory;
           if (offline) {
@@ -69,7 +69,7 @@ export const useHistoryStore = create<HistoryState>()(
             deduped.push(e);
           }
         }
-        set({ history: deduped.slice(0, 5000) });
+        set({ history: deduped.slice(0, 500) });
       },
       syncHistoryData: (entries) => {
         set((state) => {
@@ -91,7 +91,7 @@ export const useHistoryStore = create<HistoryState>()(
             }
           }
           
-          return { history: newHistory.slice(0, 5000) };
+          return { history: newHistory.slice(0, 500) };
         });
       },
       addPendingOfflineHistory: (entry) => {
@@ -124,47 +124,67 @@ export const useHistoryStore = create<HistoryState>()(
 
 // --- Analytical Helper Functions ---
 
+export function formatLocalDate(ts: number = Date.now()): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export function getFilteredHistory(history: PlayHistoryEntry[], days: number | null): PlayHistoryEntry[] {
   if (days === null) return history;
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
   return history.filter(h => h.playedAt >= cutoff);
 }
 
-export function calculateStats(history: PlayHistoryEntry[]) {
+export function calculateStats(history: PlayHistoryEntry[], fullHistoryForStreak?: PlayHistoryEntry[]) {
   let totalListeningSeconds = 0;
   const artistCounts = new Map<string, number>();
   const trackCounts = new Map<string, number>();
   const albumCounts = new Map<string, number>();
-  
-  // Helper maps for case-insensitive tracking
+
+  // Helper maps for case-insensitive tracking and metadata consolidation
   const artistCaseMap = new Map<string, string>(); // lowercase -> original case
-  const dailyPlays = new Map<string, number>();
+  const artistIdMap = new Map<string, string>(); // lowercase -> first seen artistId
+  const trackMetaMap = new Map<string, { title: string; artist: string; coverArt: string; playedAt: number }>();
 
   history.forEach(entry => {
     totalListeningSeconds += entry.duration || 0;
-    
+
     // Top Artist
     if (entry.artist) {
       const artistParts = entry.artist.split(/\s*[;\\/,•]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s*&\s*|\s+x\s+/i)
         .map(p => p.trim())
         .filter(p => p.length > 0);
-        
+
       artistParts.forEach((part, index) => {
         const lowerPart = part.toLowerCase();
         // Remember original case if not seen
         if (!artistCaseMap.has(lowerPart)) {
           artistCaseMap.set(lowerPart, part);
         }
-        
-        // Use lowercase for counts to merge them
-        const artistKey = (index === 0 && entry.artistId) ? `${entry.artistId}|||${lowerPart}` : lowerPart;
-        artistCounts.set(artistKey, (artistCounts.get(artistKey) || 0) + 1);
+        if (index === 0 && entry.artistId && !artistIdMap.has(lowerPart)) {
+          artistIdMap.set(lowerPart, entry.artistId);
+        }
+
+        // Key by lowerPart only so solo + feat tracks merge cleanly
+        artistCounts.set(lowerPart, (artistCounts.get(lowerPart) || 0) + 1);
       });
     }
-    
-    // Top Track
-    const trackKey = `${entry.id}|||${entry.title}|||${entry.artist}|||${entry.coverArt}`;
+
+    // Top Track (group by entry.id, retaining latest metadata)
+    const trackKey = `${entry.id}`;
     trackCounts.set(trackKey, (trackCounts.get(trackKey) || 0) + 1);
+    const existingMeta = trackMetaMap.get(trackKey);
+    if (!existingMeta || entry.playedAt >= existingMeta.playedAt) {
+      trackMetaMap.set(trackKey, {
+        title: entry.title || '',
+        artist: entry.artist || '',
+        coverArt: entry.coverArt || '',
+        playedAt: entry.playedAt,
+      });
+    }
 
     // Top Album
     if (entry.album) {
@@ -177,10 +197,6 @@ export function calculateStats(history: PlayHistoryEntry[]) {
       }
       albumCounts.set(existingKey, (albumCounts.get(existingKey) || 0) + 1);
     }
-    
-    // Daily tracking for streaks
-    const dateStr = new Date(entry.playedAt).toISOString().split('T')[0];
-    dailyPlays.set(dateStr, (dailyPlays.get(dateStr) || 0) + 1);
   });
 
   const getTop = (map: Map<string, number>, limit = 5) => {
@@ -190,38 +206,56 @@ export function calculateStats(history: PlayHistoryEntry[]) {
       .map(([key, count]) => ({ key, count }));
   };
 
+  const getTopTracks = (limit = 5) => {
+    return Array.from(trackCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([id, count]) => {
+        const meta = trackMetaMap.get(id);
+        return {
+          key: `${id}|||${meta?.title || ''}|||${meta?.artist || ''}|||${meta?.coverArt || ''}`,
+          count,
+        };
+      });
+  };
+
   const getTopArtists = (limit = 5) => {
     return Array.from(artistCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, limit)
-      .map(([key, count]) => {
-        // Restore original case
-        let restoredKey = key;
-        if (key.includes('|||')) {
-          const [id, name] = key.split('|||');
-          restoredKey = `${id}|||${artistCaseMap.get(name) || name}`;
-        } else {
-          restoredKey = artistCaseMap.get(key) || key;
-        }
-        return { key: restoredKey, count };
+      .map(([lowerKey, count]) => {
+        const displayName = artistCaseMap.get(lowerKey) || lowerKey;
+        const id = artistIdMap.get(lowerKey);
+        return {
+          key: id ? `${id}|||${displayName}` : displayName,
+          count,
+        };
       });
   };
 
-  // Calculate Streak
+  // Daily tracking for streaks using local calendar dates
+  const streakSource = fullHistoryForStreak || history;
+  const dailyPlays = new Set<string>();
+  streakSource.forEach(entry => {
+    dailyPlays.add(formatLocalDate(entry.playedAt));
+  });
+
+  // Calculate Streak via pure local calendar day stepping
   let streak = 0;
-  let currentDate = new Date();
-  
-  while (true) {
-    const dStr = currentDate.toISOString().split('T')[0];
-    if (dailyPlays.has(dStr)) {
+  const now = new Date();
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayStr = formatLocalDate(cursor.getTime());
+
+  if (dailyPlays.has(todayStr)) {
+    while (dailyPlays.has(formatLocalDate(cursor.getTime()))) {
       streak++;
-      currentDate.setDate(currentDate.getDate() - 1);
-    } else if (streak === 0 && dailyPlays.has(new Date(Date.now() - 86400000).toISOString().split('T')[0])) {
-      // If no plays today, but played yesterday, streak is still alive from yesterday
+      cursor.setDate(cursor.getDate() - 1);
+    }
+  } else {
+    cursor.setDate(cursor.getDate() - 1);
+    while (dailyPlays.has(formatLocalDate(cursor.getTime()))) {
       streak++;
-      currentDate.setDate(currentDate.getDate() - 2); // go back another day since we already counted yesterday
-    } else {
-      break;
+      cursor.setDate(cursor.getDate() - 1);
     }
   }
 
@@ -231,7 +265,7 @@ export function calculateStats(history: PlayHistoryEntry[]) {
     uniqueArtists: artistCounts.size,
     streak,
     topArtists: getTopArtists(50),
-    topTracks: getTop(trackCounts, 50),
+    topTracks: getTopTracks(50),
     topAlbums: getTop(albumCounts, 50)
   };
 }

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useHistoryStore, getFilteredHistory, calculateStats } from '../../store/historyStore';
 import { Clock, Play, Music, Users, Star, Flame, Calendar, Trophy, ChevronLeft, Disc, Download, RefreshCw } from 'lucide-react';
 import TrackImage from '../common/TrackImage';
@@ -8,7 +8,8 @@ import Dropdown from '../common/Dropdown';
 import { getCoverArtUrl } from '../../api/subsonic';
 import { usePlayerStore } from '../../store/playerStore';
 import { useHoladStore } from '../../store/holadStore';
-import { syncHistoryWithServer } from '../../api/history';
+import { useAuthStore } from '../../store/authStore';
+import { syncHistoryWithServer, fetchUserStats, type UserStats } from '../../api/history';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useDownloadStore, isItemDownloaded } from '../../store/downloadStore';
@@ -41,15 +42,34 @@ export default function HistoryView() {
   const navigate = useNavigate();
   const downloads = useDownloadStore(state => state.downloads);
   const { openMenu } = useContextMenuStore();
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
 
-  const [period, setPeriod] = useState<number | null>(7); // null = all time
+  const [period, setPeriod] = useState<7 | 30 | 90 | null>(7); // null = all time
   const [topLimit, setTopLimit] = useState<number>(5);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [serverStats, setServerStats] = useState<UserStats | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerStats(null);
+      return;
+    }
+    let cancelled = false;
+    fetchUserStats(period).then((data) => {
+      if (!cancelled) {
+        setServerStats(data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [period, isAuthenticated]);
 
   const filteredHistory = useMemo(() => getFilteredHistory(history, period), [history, period]);
-  const stats = useMemo(() => calculateStats(filteredHistory), [filteredHistory]);
+  const localStats = useMemo(() => calculateStats(filteredHistory, history), [filteredHistory, history]);
+  const stats = serverStats ?? localStats;
 
-  const periods = [
+  const periods: { label: string; value: 7 | 30 | 90 | null }[] = [
     { label: t('views.period_7d'), value: 7 },
     { label: t('views.period_30d'), value: 30 },
     { label: t('views.period_90d'), value: 90 },
@@ -61,6 +81,10 @@ export default function HistoryView() {
     try {
       await syncHistoryWithServer();
       await useHoladStore.getState().triggerManualSync();
+      if (isAuthenticated) {
+        const data = await fetchUserStats(period);
+        if (data) setServerStats(data);
+      }
       // wait a bit for animation
       await new Promise(r => setTimeout(r, 1000));
     } finally {
@@ -88,7 +112,7 @@ export default function HistoryView() {
           <button 
             onClick={handleManualSync}
             disabled={isSyncing}
-            className="p-2 rounded-xl bg-white/5 hover:bg-foreground/10 transition-colors text-secondary hover:text-foreground shrink-0 disabled:opacity-50"
+            className="p-2 rounded-xl bg-foreground/5 hover:bg-foreground/10 transition-colors text-secondary hover:text-foreground shrink-0 disabled:opacity-50"
             title={t('views.manual_sync') || "Sync History"}
           >
             <RefreshCw size={20} className={isSyncing ? "animate-spin" : ""} />
@@ -118,7 +142,7 @@ export default function HistoryView() {
       <div className="flex flex-col lg:flex-row gap-8">
         <div className="flex-[1.5] flex flex-col gap-8">
           
-          <section className="bg-[#121212]/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
+          <section className="bg-card/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
             <div className="flex items-center gap-2 mb-4">
               <Trophy size={20} className="text-yellow-500" />
               <h2 className="text-xl font-bold">{t('views.top_artists')}</h2>
@@ -127,16 +151,16 @@ export default function HistoryView() {
               {stats.topArtists.slice(0, topLimit).map((artist, i) => {
                 const [artistId, artistName] = artist.key.includes('|||') ? artist.key.split('|||') : ['', artist.key];
                 return (
-                <div key={artist.key} className="flex items-center justify-between p-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer" onClick={() => {
+                <div key={artist.key} className="flex items-center justify-between p-2 rounded-xl hover:bg-foreground/5 transition-colors cursor-pointer" onClick={() => {
                   if (artistId) navigate(`/artist/${artistId}`);
                   else navigate(`/search?q=${encodeURIComponent(artistName)}`);
                 }}>
                   <div className="flex items-center gap-4">
-                    <span className="text-xl font-black text-white/20 w-6 text-center">{i + 1}</span>
+                    <span className="text-xl font-black text-foreground/20 w-6 text-center">{i + 1}</span>
                     <ArtistAvatar artistName={artistName} artistId={artistId} className="w-10 h-10 rounded-full bg-foreground/10 flex items-center justify-center overflow-hidden shrink-0" fallbackSize={20} />
                     <span className="font-bold text-[15px]">{artistName}</span>
                   </div>
-                  <span className="text-sm font-bold text-secondary bg-white/5 px-2.5 py-1 rounded-md">{artist.count} {t('views.times')}</span>
+                  <span className="text-sm font-bold text-secondary bg-foreground/5 px-2.5 py-1 rounded-md">{artist.count} {t('views.times')}</span>
                 </div>
                 );
               })}
@@ -144,7 +168,7 @@ export default function HistoryView() {
             </div>
           </section>
 
-          <section className="bg-[#121212]/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
+          <section className="bg-card/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
             <div className="flex items-center gap-2 mb-4">
               <Star size={20} className="text-primary" />
               <h2 className="text-xl font-bold">{t('views.top_tracks')}</h2>
@@ -155,7 +179,7 @@ export default function HistoryView() {
                 return (
                   <LongPressWrapper 
                     key={id} 
-                    className="flex items-center p-2 rounded-xl hover:bg-white/5 transition-colors group cursor-pointer" 
+                    className="flex items-center p-2 rounded-xl hover:bg-foreground/5 transition-colors group cursor-pointer" 
                     onClick={() => {
                       const t = filteredHistory.find(h => h.id === id);
                       if (t) setQueueAndPlay([t], 0);
@@ -166,7 +190,7 @@ export default function HistoryView() {
                       openMenu(e.clientX, e.clientY, t || { id, title, artist, coverArt: getImageUrl(coverArt, 300) }, 'track');
                     }}
                   >
-                    <span className="text-xl font-black text-white/20 w-6 text-center mr-2">{i + 1}</span>
+                    <span className="text-xl font-black text-foreground/20 w-6 text-center mr-2">{i + 1}</span>
                     <TrackImage src={getImageUrl(coverArt, 100)} className="w-10 h-10 rounded-md mr-3 object-cover shadow-sm" alt={title} trackId={id} />
                     <div className="flex flex-col min-w-0 flex-1">
                       <span className="flex items-center gap-2 font-bold text-[15px] truncate">
@@ -175,7 +199,7 @@ export default function HistoryView() {
                       </span>
                       <ArtistLinks artistString={artist} className="text-xs text-secondary truncate" />
                     </div>
-                    <span className="text-sm font-bold text-secondary bg-white/5 px-2.5 py-1 rounded-md">{track.count} {t('views.times')}</span>
+                    <span className="text-sm font-bold text-secondary bg-foreground/5 px-2.5 py-1 rounded-md">{track.count} {t('views.times')}</span>
                   </LongPressWrapper>
                 );
               })}
@@ -183,7 +207,7 @@ export default function HistoryView() {
             </div>
           </section>
 
-          <section className="bg-[#121212]/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
+          <section className="bg-card/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5">
             <div className="flex items-center gap-2 mb-4">
               <Disc size={20} className="text-purple-400" />
               <h2 className="text-xl font-bold">{t('views.top_albums')}</h2>
@@ -194,20 +218,20 @@ export default function HistoryView() {
                 return (
                   <LongPressWrapper 
                     key={id} 
-                    className="flex items-center p-2 rounded-xl hover:bg-white/5 transition-colors group cursor-pointer" 
+                    className="flex items-center p-2 rounded-xl hover:bg-foreground/5 transition-colors group cursor-pointer" 
                     onClick={() => navigate(`/album/${id}`)}
                     onLongPress={(e: any) => {
                       e.preventDefault?.();
                       openMenu(e.clientX, e.clientY, { id, name: title, title, artist, coverArt: getImageUrl(coverArt || id, 300) }, 'album');
                     }}
                   >
-                    <span className="text-xl font-black text-white/20 w-6 text-center mr-2">{i + 1}</span>
+                    <span className="text-xl font-black text-foreground/20 w-6 text-center mr-2">{i + 1}</span>
                     <TrackImage src={getImageUrl(coverArt || id, 100)} className="w-10 h-10 rounded-md mr-3 object-cover shadow-sm" alt={title} trackId={id} />
                     <div className="flex flex-col min-w-0 flex-1">
                       <span className="font-bold text-[15px] truncate">{title}</span>
                       <ArtistLinks artistString={artist} className="text-xs text-secondary truncate" />
                     </div>
-                    <span className="text-sm font-bold text-secondary bg-white/5 px-2.5 py-1 rounded-md">{album.count} {t('views.times')}</span>
+                    <span className="text-sm font-bold text-secondary bg-foreground/5 px-2.5 py-1 rounded-md">{album.count} {t('views.times')}</span>
                   </LongPressWrapper>
                 );
               })}
@@ -217,7 +241,7 @@ export default function HistoryView() {
         </div>
 
         <div className="flex-1 flex flex-col">
-          <section className="bg-[#121212]/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5 flex-1 flex flex-col h-[600px]">
+          <section className="bg-card/80 backdrop-blur-xl border border-white/5 rounded-2xl p-5 flex-1 flex flex-col h-[600px]">
             <div className="flex items-center gap-2 mb-4">
               <Calendar size={20} className="text-green-400" />
               <h2 className="text-xl font-bold">{t('views.recently_played')}</h2>
@@ -227,7 +251,7 @@ export default function HistoryView() {
               {filteredHistory.slice(0, 100).map((entry, idx) => (
                 <LongPressWrapper 
                   key={entry.playedAt.toString() + idx} 
-                  className="flex items-center p-2 rounded-xl hover:bg-white/5 transition-colors cursor-pointer group"
+                  className="flex items-center p-2 rounded-xl hover:bg-foreground/5 transition-colors cursor-pointer group"
                   onClick={() => setQueueAndPlay([entry], 0)}
                   onLongPress={(e: any) => {
                     e.preventDefault?.();
@@ -269,7 +293,7 @@ export default function HistoryView() {
 
 function StatBlock({ icon, value, label, color, bg }: { icon: React.ReactNode, value: string | number, label: string, color: string, bg: string }) {
   return (
-    <div className="bg-[#121212]/80 backdrop-blur-xl border border-white/5 rounded-2xl p-3 md:p-5 flex items-center gap-3 md:gap-4 hover:-translate-y-1 transition-transform">
+    <div className="bg-card/80 backdrop-blur-xl border border-white/5 rounded-2xl p-3 md:p-5 flex items-center gap-3 md:gap-4 hover:-translate-y-1 transition-transform">
       <div className={`w-10 h-10 md:w-12 md:h-12 rounded-full ${bg} ${color} flex items-center justify-center flex-shrink-0`}>
         {icon}
       </div>

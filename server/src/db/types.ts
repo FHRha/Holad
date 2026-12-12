@@ -110,6 +110,17 @@ export interface HistoryRecord {
   duration?: number | undefined;
   cover_art?: string | undefined;
   played_at: number; // Unix timestamp in ms
+  local_date?: string | undefined;
+}
+
+export interface UserStats {
+  totalPlays: number;
+  totalListeningSeconds: number;
+  uniqueArtists: number;
+  streak: number;
+  topArtists: { key: string; count: number }[];
+  topTracks: { key: string; count: number }[];
+  topAlbums: { key: string; count: number }[];
 }
 
 export interface CachedTrack {
