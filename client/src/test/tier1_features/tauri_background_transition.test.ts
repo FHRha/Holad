@@ -203,25 +203,26 @@ describe('TauriAudioBackend Mobile Background Auto-Next & Gapless', () => {
         expect(endedSpy).toHaveBeenCalledWith('t1');
     });
 
-    it('immediately calls audio_preload and audio_queue_gapless when document.hidden === true after playTrack and track-transitioned', async () => {
+    it('respects preloadLookahead and preloadMode in background before calling audio_preload and audio_queue_gapless', async () => {
         Object.defineProperty(document, 'hidden', {
             configurable: true,
             get: () => true,
         });
 
         const backend = await createBackend();
+        backend.updateSettings({ preloadNextTrack: true, preloadLookaheadSeconds: 15 });
         useSettingsStore.setState({ preloadMode: 'always' });
 
         const track1 = {
-            ...createMockTrack('t1', 'Track 1', 180),
+            ...createMockTrack('t1', 'Track 1', 100),
             streamUrl: 'http://localhost:4000/api/stream/t1',
         };
         const track2 = {
-            ...createMockTrack('t2', 'Track 2', 200),
+            ...createMockTrack('t2', 'Track 2', 100),
             streamUrl: 'http://localhost:4000/api/stream/t2',
         };
         const track3 = {
-            ...createMockTrack('t3', 'Track 3', 210),
+            ...createMockTrack('t3', 'Track 3', 100),
             streamUrl: 'http://localhost:4000/api/stream/t3',
         };
 
@@ -234,6 +235,22 @@ describe('TauriAudioBackend Mobile Background Auto-Next & Gapless', () => {
         });
 
         await backend.playTrack(track1, { autoplay: true });
+
+        expect(invokeMock).not.toHaveBeenCalledWith('audio_preload', expect.anything());
+        expect(invokeMock).not.toHaveBeenCalledWith('audio_queue_gapless', expect.anything());
+
+        // Advance playback into preloadLookahead (duration = 100, currentTime = 90, status = 'playing')
+        listenHandlers.get('timeupdate')!({
+            payload: {
+                status: 'playing',
+                isPlaying: true,
+                currentTime: 90,
+                duration: 100,
+                volume: 1,
+                url: track1.streamUrl,
+            },
+        });
+
         await vi.waitFor(() => {
             expect(invokeMock).toHaveBeenCalledWith('audio_preload', { url: track2.streamUrl });
             expect(invokeMock).toHaveBeenCalledWith('audio_queue_gapless', { url: track2.streamUrl });
@@ -241,22 +258,33 @@ describe('TauriAudioBackend Mobile Background Auto-Next & Gapless', () => {
 
         invokeMock.mockClear();
 
-        // Advance store index as useAudioEngine does on track-transitioned, then emit track-transitioned
+        // Advance to track 2 and disable preloading
+        useSettingsStore.setState({ preloadMode: 'disabled' });
         usePlayerStore.setState({ currentIndex: 1 });
         listenHandlers.get('track-transitioned')!({
             payload: {
                 status: 'playing',
                 isPlaying: true,
                 currentTime: 0,
-                duration: 200,
+                duration: 100,
                 volume: 1,
                 url: track2.streamUrl,
             },
         });
 
-        await vi.waitFor(() => {
-            expect(invokeMock).toHaveBeenCalledWith('audio_preload', { url: track3.streamUrl });
-            expect(invokeMock).toHaveBeenCalledWith('audio_queue_gapless', { url: track3.streamUrl });
+        listenHandlers.get('timeupdate')!({
+            payload: {
+                status: 'playing',
+                isPlaying: true,
+                currentTime: 90,
+                duration: 100,
+                volume: 1,
+                url: track2.streamUrl,
+            },
         });
+
+        await Promise.resolve();
+        expect(invokeMock).not.toHaveBeenCalledWith('audio_preload', expect.anything());
+        expect(invokeMock).not.toHaveBeenCalledWith('audio_queue_gapless', expect.anything());
     });
 });

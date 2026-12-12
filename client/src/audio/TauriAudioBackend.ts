@@ -93,7 +93,7 @@ export class TauriAudioBackend implements IAudioEngine {
         this.visibilityHandler = () => {
             if (document.visibilityState === 'hidden' && this.isPlaying && !this.isTransitioning()) {
                 this.clearProactivePreloadTimer();
-                this.checkPreloadAndGapless(true);
+                this.checkPreloadAndGapless(false);
             }
         };
         document.addEventListener('visibilitychange', this.visibilityHandler);
@@ -112,7 +112,7 @@ export class TauriAudioBackend implements IAudioEngine {
         this.proactivePreloadTimeoutId = setTimeout(() => {
             this.proactivePreloadTimeoutId = null;
             if (this.isPlaying && !this.isTransitioning()) {
-                this.checkPreloadAndGapless(true);
+                this.checkPreloadAndGapless(false);
             }
         }, delayMs);
     }
@@ -301,9 +301,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.emit('trackTransitioned', this.activeTrackId, payload);
 
                 if (this.isPlaying) {
-                    if (typeof document !== 'undefined' && document.hidden) {
-                        this.checkPreloadAndGapless(true);
-                    }
                     this.scheduleProactivePreload(800);
                 }
             });
@@ -427,9 +424,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.isTransitioningActive = false;
                 this.transitionStartedAt = 0;
                 if (this.isPlaying) {
-                    if (typeof document !== 'undefined' && document.hidden) {
-                        this.checkPreloadAndGapless(true);
-                    }
                     this.scheduleProactivePreload(Math.max(1500, crossfadeDur * 1000));
                 }
                 return;
@@ -477,9 +471,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.emit('durationchange', this.duration);
             }
             if (this.isPlaying) {
-                if (typeof document !== 'undefined' && document.hidden) {
-                    this.checkPreloadAndGapless(true);
-                }
                 this.scheduleProactivePreload(1500);
             }
         } catch (e) {
@@ -546,9 +537,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.currentTime = state.currentTime;
             }
             if (this.isPlaying) {
-                if (typeof document !== 'undefined' && document.hidden) {
-                    this.checkPreloadAndGapless(true);
-                }
                 this.scheduleProactivePreload(1500);
             }
         } catch (e: any) {
@@ -699,6 +687,7 @@ export class TauriAudioBackend implements IAudioEngine {
     }
 
     private shouldQueueGaplessNow(_forceBackgroundSafety: boolean): boolean {
+        if (this.lastNativeStatus !== 'playing' || this.currentTime <= 0.5) return false;
         if (this.settings.isGaplessEnabled) return true;
         if (!this.settings.isCrossfadeEnabled) return true;
         if (typeof document !== 'undefined' && document.hidden) return true;
@@ -734,12 +723,11 @@ export class TauriAudioBackend implements IAudioEngine {
     }
 
     private checkPreloadAndGapless(proactive: boolean = false): void {
-        const isBackground = typeof document !== 'undefined' && document.hidden;
-        const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled || isBackground;
+        const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled;
         if (!allowPreload) return;
         if (this.isTransitioning()) return;
         if (!proactive && !this.isWithinPreloadLookahead()) return;
-        if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled && !isBackground) return;
+        if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled) return;
 
         const pStore = usePlayerStore.getState();
         if (pStore.repeatMode === 'one') return;

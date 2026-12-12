@@ -631,7 +631,7 @@ impl AudioPlayer {
         };
 
         if player.empty() {
-            return self.load_source(path_or_url, true, None);
+            return Err("Cannot queue gapless while player is empty".to_string());
         }
 
         let dummy_meta = Arc::new(Mutex::new(PlaybackMetadata {
