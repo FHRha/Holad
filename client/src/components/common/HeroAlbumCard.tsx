@@ -76,14 +76,19 @@ export default function HeroAlbumCard({ album }: { album: any }) {
              (!albumArtist || !d.artist || d.artist.toLowerCase().trim() === albumArtist)
       );
       if (found) {
-        if (album.id && found.id !== album.id) {
-          try { useDownloadStore.getState().aliasDownloadId(found.id, album.id); } catch {}
-        }
         return found;
       }
     }
     return undefined;
   });
+
+  useEffect(() => {
+    if (downloadItem && album.id && downloadItem.id !== album.id) {
+      try {
+        useDownloadStore.getState().aliasDownloadId(downloadItem.id, album.id);
+      } catch {}
+    }
+  }, [downloadItem?.id, album.id]);
   const isDownloaded = downloadItem?.status === 'completed';
   const isDownloading = downloadItem?.status === 'downloading';
   

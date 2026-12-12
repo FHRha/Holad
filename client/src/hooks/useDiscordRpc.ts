@@ -116,6 +116,8 @@ export function useDiscordRpc() {
   const isSeeking = useAudioStore((state) => state.isSeeking);
 
   const lastKeyRef = useRef<string>('');
+  const prevIsSeekingRef = useRef<boolean>(false);
+  const lastSyncRef = useRef<{ trackId: string; position: number; timestamp: number } | null>(null);
 
   // 1. Sync enableDiscordRpc toggle with backend
   useEffect(() => {
@@ -129,11 +131,13 @@ export function useDiscordRpc() {
     invoke('set_discord_client_id', { clientId: discordClientId?.trim() || '' }).catch(() => {});
   }, [discordClientId]);
 
-  // 3. Broadcast track and playback changes to Discord
+  // 3. Broadcast track, playback, and seek/drift position changes to Discord
   useEffect(() => {
     if (!isTauriDesktop()) return;
 
-    if (!enableDiscordRpc || !currentTrack || !isActiveDevice || !isPlaying || isSeeking) {
+    if (!enableDiscordRpc || !currentTrack || !isActiveDevice || !isPlaying) {
+      prevIsSeekingRef.current = isSeeking;
+      lastSyncRef.current = null;
       if (lastKeyRef.current !== 'cleared') {
         lastKeyRef.current = 'cleared';
         invoke('update_discord_activity', { activity: null }).catch(() => {});
@@ -141,30 +145,45 @@ export function useDiscordRpc() {
       return;
     }
 
+    if (isSeeking) {
+      prevIsSeekingRef.current = true;
+      return;
+    }
+
+    const seekJustFinished = prevIsSeekingRef.current;
+    prevIsSeekingRef.current = false;
+
     const audioDuration = duration || currentTrack.duration || 0;
     const progress = useAudioStore.getState().progress || 0;
-    const currentPosition = (progress / 100) * audioDuration;
+    const currentPosition = Math.max(0, (progress / 100) * audioDuration);
 
     const cacheKey = `${currentTrack.artist} - ${currentTrack.album || currentTrack.title}`.trim().toLowerCase();
     const initialCover = publicCoverCache.get(cacheKey) || (isPublicWebUrl(currentTrack.coverArt) ? currentTrack.coverArt : undefined);
 
-    const key = `${currentTrack.id}_${isPlaying}_${Math.round(audioDuration)}_${Math.round(currentPosition)}_${initialCover || 'none'}`;
-    if (lastKeyRef.current === key) {
-      return;
-    }
-    lastKeyRef.current = key;
-
-    const activity: DiscordActivity = {
-      title: currentTrack.title || 'Unknown Title',
-      artist: currentTrack.artist || 'Unknown Artist',
-      album: currentTrack.album || undefined,
-      duration: audioDuration > 0 ? audioDuration : undefined,
-      position: currentPosition >= 0 ? currentPosition : 0,
-      is_playing: isPlaying,
-      cover_url: initialCover,
+    const sendActivity = (pos: number, coverUrl?: string) => {
+      const safePos = pos >= 0 ? pos : 0;
+      const activity: DiscordActivity = {
+        title: currentTrack.title || 'Unknown Title',
+        artist: currentTrack.artist || 'Unknown Artist',
+        album: currentTrack.album || undefined,
+        duration: audioDuration > 0 ? audioDuration : undefined,
+        position: safePos,
+        is_playing: true,
+        cover_url: coverUrl,
+      };
+      lastKeyRef.current = `${currentTrack.id}_true_${Math.round(audioDuration)}_${Math.round(safePos)}_${coverUrl || 'none'}`;
+      lastSyncRef.current = {
+        trackId: currentTrack.id,
+        position: safePos,
+        timestamp: Date.now(),
+      };
+      invoke('update_discord_activity', { activity }).catch(() => {});
     };
 
-    invoke('update_discord_activity', { activity }).catch(() => {});
+    const key = `${currentTrack.id}_${isPlaying}_${Math.round(audioDuration)}_${Math.round(currentPosition)}_${initialCover || 'none'}`;
+    if (seekJustFinished || lastKeyRef.current !== key) {
+      sendActivity(currentPosition, initialCover);
+    }
 
     // If initial cover is missing, resolve asynchronously in the background
     if (!initialCover) {
@@ -173,26 +192,53 @@ export function useDiscordRpc() {
         if (!resolvedUrl) return;
         const nowCurrent = usePlayerStore.getState().queue[usePlayerStore.getState().currentIndex];
         const nowPlaying = usePlayerStore.getState().isPlaying;
-        if (nowCurrent?.id === activeTrackId && nowPlaying) {
+        if (nowCurrent?.id === activeTrackId && nowPlaying && !useAudioStore.getState().isSeeking) {
           const nowDuration = useAudioStore.getState().duration || nowCurrent.duration || 0;
           const nowProgress = useAudioStore.getState().progress || 0;
-          const nowPos = (nowProgress / 100) * nowDuration;
+          const nowPos = Math.max(0, (nowProgress / 100) * nowDuration);
 
           const updatedActivity: DiscordActivity = {
             title: nowCurrent.title || 'Unknown Title',
             artist: nowCurrent.artist || 'Unknown Artist',
             album: nowCurrent.album || undefined,
             duration: nowDuration > 0 ? nowDuration : undefined,
-            position: nowPos >= 0 ? nowPos : 0,
+            position: nowPos,
             is_playing: true,
             cover_url: resolvedUrl,
           };
 
           lastKeyRef.current = `${activeTrackId}_true_${Math.round(nowDuration)}_${Math.round(nowPos)}_${resolvedUrl}`;
+          lastSyncRef.current = {
+            trackId: activeTrackId,
+            position: nowPos,
+            timestamp: Date.now(),
+          };
           invoke('update_discord_activity', { activity: updatedActivity }).catch(() => {});
         }
       }).catch(() => {});
     }
+
+    // Subscribe to audio progress to sync position on noticeable drift (> 2.5s) without tick spam
+    const unsubscribe = useAudioStore.subscribe((state, prevState) => {
+      if (state.progress === prevState.progress || state.isSeeking) return;
+      const activeDuration = state.duration || currentTrack.duration || 0;
+      if (activeDuration <= 0) return;
+
+      const lastSync = lastSyncRef.current;
+      if (!lastSync || lastSync.trackId !== currentTrack.id) return;
+
+      const actualPos = Math.max(0, (state.progress / 100) * activeDuration);
+      const expectedPos = lastSync.position + (Date.now() - lastSync.timestamp) / 1000;
+
+      if (Math.abs(actualPos - expectedPos) > 2.5) {
+        const latestCover = publicCoverCache.get(cacheKey) || (isPublicWebUrl(currentTrack.coverArt) ? currentTrack.coverArt : undefined);
+        sendActivity(actualPos, latestCover);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
   }, [
     currentTrack?.id,
     currentTrack?.title,

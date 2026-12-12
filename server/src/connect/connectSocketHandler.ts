@@ -38,7 +38,7 @@ export function handleConnectDisconnect(
 
   room.devices = room.devices.filter(d => d.socketId !== socket.id);
 
-  if (room.activeDeviceId === deviceId) {
+  if (room.activeDeviceId === deviceId && !room.devices.some(d => d.id === deviceId)) {
     // The active device disconnected!
     // Hold a 45-second Grace Period for network blips / mobile sleep / temporary disconnects.
     roomManager.startGracePeriod(roomId, deviceId, () => {

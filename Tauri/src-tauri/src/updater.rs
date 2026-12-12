@@ -313,6 +313,7 @@ fn download_and_install_sync(
 
         let mut cmd = Command::new(&dest_file);
         if is_silent {
+            // Custom Holad installer supports `--silent` natively
             cmd.arg("--silent");
         }
         let status = cmd.spawn();

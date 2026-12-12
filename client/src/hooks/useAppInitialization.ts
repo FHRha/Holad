@@ -242,6 +242,10 @@ export function useAppInitialization() {
   const queueFetched = useRef(false);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      queueFetched.current = false;
+    }
+
     // Only connect if authenticated OR if we are on a jam route
     if (!isAuthenticated && !isJamRoute) return;
     
@@ -335,7 +339,7 @@ export function useAppInitialization() {
     }
 
     // Do not load default play queue if on a Jam route or joining a room
-    if (!isJamRoute && !roomToJoin && !queueFetched.current) {
+    if (isAuthenticated && !isJamRoute && !roomToJoin && !queueFetched.current) {
       queueFetched.current = true;
 
       const currentStore = usePlayerStore.getState();

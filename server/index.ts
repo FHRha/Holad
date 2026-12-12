@@ -2197,16 +2197,28 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
     if (targetServer) {
       try {
         const fullUrl = `${targetServer.replace(/\/$/, '')}/rest/${endpoint}?${query}`;
-        const response = await fetch(fullUrl, { signal: AbortSignal.timeout(10000) });
+        const isAudioEndpoint = endpoint === 'stream' || endpoint === 'download';
+        const headers: Record<string, string> = {};
+        if (isAudioEndpoint) {
+          const rangeHeader = getStreamRangeHeader(req);
+          if (rangeHeader) headers['Range'] = rangeHeader;
+        }
+        const fetchSignal = isAudioEndpoint ? req.signal : AbortSignal.timeout(10000);
+        const response = await fetch(fullUrl, { headers, signal: fetchSignal });
         if (response.ok || response.status === 206) {
           const contentType = response.headers.get('content-type');
           if (contentType && (contentType.includes('image/') || contentType.includes('audio/'))) {
+            if (contentType.includes('audio/') || isAudioEndpoint) {
+              return pipeAudioStream(response, req, res);
+            }
             res.set('Content-Type', contentType);
             if (contentType.includes('image/')) {
               res.set('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=604800');
             }
             const arrayBuffer = await response.arrayBuffer();
             return res.send(Buffer.from(arrayBuffer));
+          } else if (isAudioEndpoint && !contentType?.includes('json') && !contentType?.includes('xml')) {
+            return pipeAudioStream(response, req, res);
           } else {
             const data = await response.json();
             return res.json(data);
@@ -2248,7 +2260,11 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
         return res.status(response.status).send('Failed to fetch from Subsonic');
       }
       const contentType = response.headers.get('content-type');
+      const isAudioEndpoint = endpoint === 'stream' || endpoint === 'download';
       if (contentType && (contentType.includes('image/') || contentType.includes('audio/'))) {
+        if (contentType.includes('audio/') || isAudioEndpoint) {
+          return pipeAudioStream(response, req, res);
+        }
         res.set('Content-Type', contentType);
         if (contentType.includes('image/')) {
           res.set('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=604800');
@@ -2256,6 +2272,8 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
         const arrayBuffer = await response.arrayBuffer();
         const buffer = Buffer.from(arrayBuffer);
         res.send(buffer);
+      } else if (isAudioEndpoint && !contentType?.includes('json') && !contentType?.includes('xml')) {
+        return pipeAudioStream(response, req, res);
       } else {
         const data = await response.json();
         res.json(data);

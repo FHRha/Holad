@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useEffect, useState, useCallback } from 'react';
+import { toast } from 'sonner';
 import { fetchStarred, getAlbum } from '../../api/subsonic';
 import { Heart, Search, CloudOff, Download, LayoutGrid, List } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -307,17 +308,24 @@ export default function FavoritesView() {
                       onClick={() => {
                         if (window.innerWidth < 768) {
                           usePlayerStore.getState().setIsProcessing(true);
-                          getAlbum(album.id).then(tracks => {
-                            const mappedTracks = tracks.map((t: any) => mapSubsonicTrack({
-                              ...t,
-                              album: album.title || album.name,
-                              albumId: album.id,
-                              artistId: t.artistId || album.artistId,
-                              coverArt: album.coverArt || album.id,
-                            }));
-                            usePlayerStore.getState().setQueueAndPlay(mappedTracks, 0);
-                            usePlayerStore.getState().setIsProcessing(false);
-                          });
+                          getAlbum(album.id)
+                            .then(tracks => {
+                              const mappedTracks = tracks.map((t: any) => mapSubsonicTrack({
+                                ...t,
+                                album: album.title || album.name,
+                                albumId: album.id,
+                                artistId: t.artistId || album.artistId,
+                                coverArt: album.coverArt || album.id,
+                              }));
+                              usePlayerStore.getState().setQueueAndPlay(mappedTracks, 0);
+                            })
+                            .catch((err) => {
+                              console.error('Failed to load album:', err);
+                              toast.error(t('views.album_load_error'));
+                            })
+                            .finally(() => {
+                              usePlayerStore.getState().setIsProcessing(false);
+                            });
                         }
                       }}
                       onLongPress={(e: any) => {

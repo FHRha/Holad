@@ -237,6 +237,35 @@ describe('UpdateService performUpdate and silent flag', () => {
     });
   });
 
+  it('should call unlisten in finally even if invoke rejects and handle listen failure safely on desktop', async () => {
+    const { listen } = await import('@tauri-apps/api/event');
+    const { useUIStore } = await import('../store/uiStore');
+    const unlistenMock = vi.fn();
+
+    useUIStore.getState().setUpdateInfo({
+      version: '2.1.0',
+      notes: 'New release',
+      downloadUrl: 'https://example.com/Holad_2.1.0_x64-setup.exe',
+      fileName: 'Holad_2.1.0_x64-setup.exe',
+      size: 50000000,
+      progress: null,
+      isPrerelease: false
+    });
+
+    // Case 1: listen succeeds, invoke rejects -> unlisten still called
+    (listen as any).mockResolvedValueOnce(unlistenMock);
+    (invoke as any).mockRejectedValueOnce(new Error('Install failed'));
+    await UpdateService.performUpdate('silent');
+    expect(unlistenMock).toHaveBeenCalledTimes(1);
+    expect(useUIStore.getState().updateInfo?.progress?.stage).toBe('error');
+
+    // Case 2: listen rejects -> invoke still runs and no unhandled error from unlisten
+    (listen as any).mockRejectedValueOnce(new Error('Listen failed'));
+    (invoke as any).mockResolvedValueOnce(undefined);
+    await UpdateService.performUpdate('silent');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('parseSha256Sums correctly parses sha256 checksums file formats', () => {
     const sums = `
 # Release checksums

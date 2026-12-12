@@ -183,8 +183,8 @@ export default function CrossfadeCurveVisualizer() {
               <stop offset="100%" stopColor="#94a3b8" stopOpacity="0.0" />
             </linearGradient>
             <linearGradient id="cf-incoming-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--color-primary, #10b981)" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="var(--color-primary, #10b981)" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="rgb(var(--color-primary))" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="rgb(var(--color-primary))" stopOpacity="0.0" />
             </linearGradient>
           </defs>
 

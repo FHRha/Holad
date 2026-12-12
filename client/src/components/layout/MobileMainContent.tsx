@@ -1,5 +1,6 @@
 import { motion, type Variants } from 'framer-motion';
 import { useState, useMemo, useRef, useEffect } from 'react';
+import { toast } from 'sonner';
 import { Search, CloudOff, Download, Heart, Music, Clock, Users, Flame, Shuffle, RefreshCw, ChevronRight, ChevronLeft, Star, Loader2, Play } from 'lucide-react';
 import { usePlayerStore } from '../../store/playerStore';
 import * as subsonicApi from '../../api/subsonic';
@@ -474,6 +475,12 @@ export default function MobileMainContent({ albums, recentTracks, frequentAlbums
                               year: t.year || album.year
                             }));
                             usePlayerStore.getState().setQueueAndPlay(mappedTracks, 0);
+                          })
+                          .catch((err) => {
+                            console.error('Failed to load album:', err);
+                            toast.error(t('views.album_load_error'));
+                          })
+                          .finally(() => {
                             usePlayerStore.getState().setIsProcessing(false);
                           });
                     }}

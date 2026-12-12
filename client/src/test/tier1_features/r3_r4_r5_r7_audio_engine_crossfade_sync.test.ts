@@ -195,4 +195,32 @@ describe('Audio Engine Requirements (R3, R4, R5, R7) Implementation Suite', () =
 
     engine.destroy();
   });
+
+  it('R7-3: Crossfade clamps effectiveDuration using trackDuration when incomingDeck.getDuration() returns 0', async () => {
+    const el0 = createMockAudioElement();
+    const el1 = createMockAudioElement();
+    const engine = new AudioEngine([el0, el1]);
+
+    engine.updateSettings({
+      isCrossfadeEnabled: true,
+      crossfadeDuration: 10,
+    });
+
+    const track1 = createMockTrack('cf-dur-1', 'Track One', 180);
+    const track2 = createMockTrack('cf-dur-2', 'Short Track Two', 4);
+
+    await engine.playTrack(track1, { immediate: true });
+
+    const incomingDeck = (engine as any).decks[1];
+    vi.spyOn(incomingDeck, 'getDuration').mockReturnValue(0);
+    const crossfadeSpy = vi.spyOn((engine as any).transitionManager, 'performCrossfade');
+
+    await engine.playTrack(track2, { immediate: false });
+
+    expect(crossfadeSpy).toHaveBeenCalledTimes(1);
+    const crossfadeOptions = crossfadeSpy.mock.calls[0][2] as { duration: number };
+    expect(crossfadeOptions.duration).toBeCloseTo(1.6, 5);
+
+    engine.destroy();
+  });
 });

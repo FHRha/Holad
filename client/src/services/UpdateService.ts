@@ -368,6 +368,7 @@ export class UpdateService {
         }
 
         if (isTauriDesktop()) {
+            let unlisten: (() => void) | undefined;
             try {
                 useUIStore.getState().setUpdateProgress({
                     stage: 'downloading',
@@ -379,9 +380,9 @@ export class UpdateService {
                 const { listen } = await import('@tauri-apps/api/event');
                 const { invoke } = await import('@tauri-apps/api/core');
 
-                const unlisten = await listen<UpdateProgress>('update-download-progress', (event) => {
+                unlisten = await listen<UpdateProgress>('update-download-progress', (event) => {
                     useUIStore.getState().setUpdateProgress(event.payload);
-                });
+                }).catch(() => undefined);
 
                 await invoke('download_and_install_update', {
                     url: info.downloadUrl,
@@ -389,8 +390,6 @@ export class UpdateService {
                     expectedSha256: info.expectedSha256 || null,
                     silent: mode === 'silent'
                 });
-
-                unlisten();
             } catch (err: any) {
                 console.error('Desktop update error:', err);
                 const errorStr = typeof err === 'string' ? err : err?.message || 'Update failed';
@@ -402,6 +401,8 @@ export class UpdateService {
                     error: errorStr
                 });
                 toast.error(errorStr);
+            } finally {
+                if (unlisten) unlisten();
             }
         } else if (isTauriMobile()) {
             let unlistenTauri: (() => void) | undefined;

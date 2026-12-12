@@ -6,7 +6,7 @@ pub mod process;
 pub mod registry;
 pub mod shortcuts;
 
-const ICON_DARK_BYTES: &[u8] = include_bytes!("../../public/icons/favicon_dark.png");
+const ICON_DARK_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/favicon_dark.png"));
 
 pub fn run() {
     #[cfg(target_os = "windows")]

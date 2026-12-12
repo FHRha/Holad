@@ -485,6 +485,7 @@
     "holad_connect_btn": "Continue",
     "radio_failed": "Failed to load tracks for this station.",
     "radio_error": "Error starting radio",
+    "album_load_error": "Failed to load album",
     "radio_main": "Main Stations",
     "radio_infinite": "Infinite Mix",
     "radio_infinite_desc": "Random tracks from your library.",

@@ -358,6 +358,12 @@ impl AudioPlayer {
             if let Some(src_cancel) = cf.outgoing_source_cancel {
                 src_cancel.store(true, Ordering::Release);
             }
+            let target_vol = self.meta.lock().map(|m| m.volume).unwrap_or(1.0);
+            if let Ok(player_guard) = self.player.lock() {
+                if let Some(ref player) = *player_guard {
+                    player.set_volume(target_vol);
+                }
+            }
         }
         if let Ok(mut meta) = self.meta.lock() {
             meta.is_crossfading = false;
@@ -850,6 +856,7 @@ impl AudioPlayer {
         let target_vol = current_volume;
         let curve_type = curve.unwrap_or("equalPower").to_string();
         let meta_arc = Arc::clone(&self.meta);
+        let player_arc = Arc::clone(&self.player);
 
         std::thread::Builder::new()
             .name("holad-audio-crossfade".to_string())
@@ -857,24 +864,38 @@ impl AudioPlayer {
                 let steps = (crossfade_dur * 50.0).round().max(10.0) as usize;
                 let step_dur = Duration::from_secs_f64(crossfade_dur / steps as f64);
 
+                let handle_cancel = || {
+                    if let Some(ref old) = old_player_opt {
+                        old.stop();
+                    }
+                    if let Some(ref old_src) = old_source_opt {
+                        Self::cancel_source_if_incomplete(old_src);
+                    }
+                    // Restore target volume if `fade_new` is still the active player
+                    // so resuming after a pause mid-crossfade doesn't stay quiet.
+                    let is_still_current = player_arc
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|p| Arc::ptr_eq(p, &fade_new)))
+                        .unwrap_or(false);
+                    if is_still_current {
+                        let vol = meta_arc
+                            .lock()
+                            .ok()
+                            .map(|m| m.volume)
+                            .unwrap_or(target_vol);
+                        fade_new.set_volume(vol);
+                    }
+                };
+
                 for i in 1..=steps {
                     if cf_cancel.load(Ordering::Acquire) {
-                        if let Some(ref old) = old_player_opt {
-                            old.stop();
-                        }
-                        if let Some(ref old_src) = old_source_opt {
-                            Self::cancel_source_if_incomplete(old_src);
-                        }
+                        handle_cancel();
                         return;
                     }
                     std::thread::sleep(step_dur);
                     if cf_cancel.load(Ordering::Acquire) {
-                        if let Some(ref old) = old_player_opt {
-                            old.stop();
-                        }
-                        if let Some(ref old_src) = old_source_opt {
-                            Self::cancel_source_if_incomplete(old_src);
-                        }
+                        handle_cancel();
                         return;
                     }
 
@@ -888,9 +909,11 @@ impl AudioPlayer {
                     }
                 }
 
-                if !cf_cancel.load(Ordering::Acquire) {
-                    fade_new.set_volume(target_vol);
+                if cf_cancel.load(Ordering::Acquire) {
+                    handle_cancel();
+                    return;
                 }
+                fade_new.set_volume(target_vol);
                 if let Some(ref old) = old_player_opt {
                     old.stop();
                 }
@@ -934,21 +957,27 @@ impl AudioPlayer {
     }
 
     pub fn pause(&self) -> Result<AudioState, String> {
-        {
-            let active_cf = self.active_crossfade.lock().unwrap();
-            if let Some(ref cf) = *active_cf {
+        let cancelled_crossfade = {
+            let mut active_cf = self.active_crossfade.lock().unwrap();
+            if let Some(cf) = active_cf.take() {
                 cf.cancel.store(true, Ordering::Release);
                 if let Some(ref old_player) = cf.outgoing_player {
                     old_player.pause();
                 }
+                true
+            } else {
+                false
             }
-        }
+        };
 
         let player_guard = self.player.lock().unwrap();
         let mut meta = self.meta.lock().unwrap();
         if let Some(ref player) = *player_guard {
             let pos = player.get_pos().as_secs_f64();
             player.pause();
+            if cancelled_crossfade || meta.is_crossfading {
+                player.set_volume(meta.volume);
+            }
             if pos > 0.0 {
                 let total = (meta.start_offset_secs + pos - meta.track_base_pos_secs).max(0.0);
                 meta.position_secs = if meta.duration > 0.0 {
@@ -1662,5 +1691,40 @@ mod tests {
         assert_eq!(state.status, PlaybackStatus::Paused);
         assert!(!state.is_playing);
         assert!(player.meta.lock().unwrap().pause_requested);
+    }
+
+    #[test]
+    fn test_pause_mid_crossfade_restores_target_volume() {
+        let player = AudioPlayer::new();
+        let (_mixer, _mixer_source) = rodio::mixer::mixer(
+            NonZero::new(2).unwrap(),
+            NonZero::new(48000).unwrap(),
+        );
+        let new_rodio_player = Arc::new(Player::connect_new(&_mixer));
+        // Simulate mid-crossfade attenuated volume (e.g. 0.25 while target volume is 0.85)
+        new_rodio_player.set_volume(0.25);
+
+        let cf_cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut meta = player.meta.lock().unwrap();
+            meta.url = "https://example.com/next.mp3".to_string();
+            meta.status = PlaybackStatus::Playing;
+            meta.volume = 0.85;
+            meta.is_crossfading = true;
+        }
+        {
+            *player.player.lock().unwrap() = Some(Arc::clone(&new_rodio_player));
+            *player.active_crossfade.lock().unwrap() = Some(ActiveCrossfade {
+                cancel: Arc::clone(&cf_cancel),
+                outgoing_player: None,
+                outgoing_source_cancel: None,
+            });
+        }
+
+        let state = player.pause().unwrap();
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        assert!(cf_cancel.load(Ordering::Acquire));
+        assert!(!player.meta.lock().unwrap().is_crossfading);
+        assert!((new_rodio_player.volume() - 0.85).abs() < 1e-5);
     }
 }

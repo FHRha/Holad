@@ -256,7 +256,8 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                     ? outgoingDeck.getDuration()
                     : (typeof previousTrack?.duration === 'number' && previousTrack.duration > 0 ? previousTrack.duration : 0);
                 const outgoingRemaining = outgoingDur > 0 ? Math.max(0, outgoingDur - outgoingDeck.getCurrentTime()) : undefined;
-                const incomingDuration = trackDuration || (incomingDeck.getDuration() && incomingDeck.getDuration() > 0 && isFinite(incomingDeck.getDuration())) ? incomingDeck.getDuration() : 0;
+                const rawDeckDuration = incomingDeck.getDuration();
+                const incomingDuration = trackDuration || (rawDeckDuration && rawDeckDuration > 0 && isFinite(rawDeckDuration) ? rawDeckDuration : 0);
 
                 let effectiveDuration = trackDuration !== undefined && trackDuration < 1
                     ? Math.min(rawDuration, Math.max(0.05, trackDuration / 2))

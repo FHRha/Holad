@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import { io as Client, Socket as ClientSocket } from 'socket.io-client';
 import { ConnectRoomManager } from '../src/connect/ConnectRoomManager.js';
+import { handleConnectDisconnect } from '../src/connect/connectSocketHandler.js';
 import type { PlaybackSnapshot } from '../src/connect/types.js';
 import * as database from '../src/database.js';
 import { httpServer } from '../index.js';
@@ -511,6 +512,47 @@ describe('ConnectRoomManager Unit Tests', () => {
     expect(loaded!.is_playing).toBe(true);
     expect(loaded!.queue).toHaveLength(1);
     expect(loaded!.queue?.[0]?.id).toBe('track-keep-1');
+  });
+
+  it('should NOT start grace period when stale socket disconnects after device reconnected on a new socket', () => {
+    const roomId = 'user_test_reconnect';
+    manager.addDevice(roomId, {
+      id: 'phone-1',
+      name: 'My Phone',
+      socketId: 'sock-old'
+    });
+    manager.addDevice(roomId, {
+      id: 'phone-1',
+      name: 'My Phone',
+      socketId: 'sock-new'
+    });
+
+    const startGraceSpy = vi.spyOn(manager, 'startGracePeriod');
+    const emitMock = vi.fn();
+    const mockIo = { to: vi.fn(() => ({ emit: emitMock })) } as any;
+    const oldSocket = {
+      id: 'sock-old',
+      holadData: { roomId, deviceId: 'phone-1' }
+    } as any;
+
+    handleConnectDisconnect(mockIo, oldSocket, manager);
+
+    expect(startGraceSpy).not.toHaveBeenCalled();
+    expect(manager.hasGraceTimer(roomId, 'phone-1')).toBe(false);
+    const room = manager.getRoom(roomId);
+    expect(room).toBeDefined();
+    expect(room!.devices).toHaveLength(1);
+    expect(room!.devices[0]?.socketId).toBe('sock-new');
+
+    // Disconnecting the current active socket SHOULD start the grace period
+    const newSocket = {
+      id: 'sock-new',
+      holadData: { roomId, deviceId: 'phone-1' }
+    } as any;
+    handleConnectDisconnect(mockIo, newSocket, manager);
+
+    expect(startGraceSpy).toHaveBeenCalledTimes(1);
+    expect(manager.hasGraceTimer(roomId, 'phone-1')).toBe(true);
   });
 });
 

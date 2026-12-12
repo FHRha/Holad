@@ -6,6 +6,7 @@ import { UpdateService } from '../../services/UpdateService';
 import { isTauri, isTauriDesktop } from '../../utils/platform';
 import { openExternalLink } from '../../utils/linkHelper';
 import { useSettingsStore } from '../../store/settingsStore';
+import { getAssetUrl } from '../../utils/appIconHelper';
 
 export default function UpdateModal() {
   const { t } = useTranslation();
@@ -72,7 +73,7 @@ export default function UpdateModal() {
         <div className="p-6 flex flex-col gap-4">
           <div className="text-center flex flex-col items-center">
             <img 
-              src={`/icons/${appIcon === 'cassette' ? 'logo_cassette.png' : appIcon === 'wave_light' ? 'favicon_light.png' : 'favicon_dark.png'}`} 
+              src={getAssetUrl(`icons/${appIcon === 'cassette' ? 'logo_cassette.png' : appIcon === 'wave_light' ? 'favicon_light.png' : 'favicon_dark.png'}`)} 
               alt="Holad" 
               className="w-24 h-24 mb-4 object-contain drop-shadow-xl" 
             />
@@ -191,7 +192,7 @@ export default function UpdateModal() {
                 onClick={handleGitHub}
                 className="flex items-center justify-center gap-3 w-full bg-foreground/[0.05] hover:bg-foreground/[0.08] text-foreground font-semibold py-2.5 rounded-xl border border-border transition-colors"
               >
-                <img src="/icons/github.png" alt="GitHub" className="w-5 h-5 dark:invert opacity-80" />
+                <img src={getAssetUrl('icons/github.png')} alt="GitHub" className="w-5 h-5 dark:invert opacity-80" />
                 {t('update.download_github', 'Download from GitHub')}
               </button>
             )}
