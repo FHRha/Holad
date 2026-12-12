@@ -770,7 +770,10 @@ describe('Holad Connect v2 Socket Integration Tests', () => {
   });
 
   it('should allow device connection when subsonic ping is unreachable but auth credentials match room', async () => {
-    const unreachableUser = 'unreachable_user';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+
     const client = Client(`http://localhost:${port}`, { path: '/holad/socket.io' });
     await new Promise<void>((r) => client.on('connect', r));
 
@@ -779,21 +782,50 @@ describe('Holad Connect v2 Socket Integration Tests', () => {
     });
 
     client.emit('holad_joinRoom', {
-      roomId: unreachableUser,
+      roomId: user,
       deviceId: 'phone-fallback-1',
       deviceName: 'Phone Fallback',
-      auth: {
-        user: unreachableUser,
-        token: 'token-fallback',
-        salt: 'salt-fallback',
-        url: 'http://unreachable-nas.local:4533'
-      }
+      auth
     });
 
     const devices = await devicesPromise;
     expect(devices).toBeDefined();
     expect(Array.isArray(devices.devices)).toBe(true);
     expect(devices.devices.some((d: any) => d.id === 'phone-fallback-1')).toBe(true);
+
+    fetchSpy.mockRestore();
+    client.disconnect();
+  });
+
+  it('should reject holad_joinRoom with disallowed/IMDS server URL immediately without outbound fetch', async () => {
+    const ssrfUser = 'ssrf_test_user';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockClear();
+
+    const client = Client(`http://localhost:${port}`, { path: '/holad/socket.io' });
+    await new Promise<void>((r) => client.on('connect', r));
+
+    const authErrorPromise = new Promise<any>((resolve) => {
+      client.once('holad_authError', (err) => resolve(err));
+    });
+
+    client.emit('holad_joinRoom', {
+      roomId: ssrfUser,
+      deviceId: 'ssrf-device-1',
+      deviceName: 'SSRF Device',
+      auth: {
+        user: ssrfUser,
+        token: 'some-token',
+        salt: 'some-salt',
+        url: 'http://169.254.169.254/latest/meta-data/'
+      }
+    });
+
+    const authError = await authErrorPromise;
+    expect(authError).toBeDefined();
+    expect(authError.code).toBe('AUTH_FAILED');
+    expect(authError.message).toMatch(/Unauthorized server URL/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     client.disconnect();
   });

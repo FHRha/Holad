@@ -352,9 +352,14 @@ function getSubsonicAuthParams(account: NavidromeAccount) {
 const ALLOWED_GUEST_ENDPOINTS = new Set([
   'ping',
   'ping.view',
+  'getLicense',
+  'getCoverArt'
+]);
+
+const ALLOWED_GUEST_TOKEN_ENDPOINTS = new Set([
+  ...ALLOWED_GUEST_ENDPOINTS,
   'getSong',
   'getSongsByGenre',
-  'getCoverArt',
   'getAlbum',
   'getArtist',
   'getArtists',
@@ -375,13 +380,13 @@ const ALLOWED_GUEST_ENDPOINTS = new Set([
   'getLyricsBySongId',
   'getStarred',
   'getStarred2',
-  'getMusicFolders',
-  'getLicense',
-  'stream'
+  'getMusicFolders'
 ]);
 
 const ALLOWED_AUTH_ENDPOINTS = new Set([
-  ...ALLOWED_GUEST_ENDPOINTS,
+  ...ALLOWED_GUEST_TOKEN_ENDPOINTS,
+  'stream',
+  'download',
   'getScanStatus',
   'getScanStatus.view',
   'createPlaylist',
@@ -407,7 +412,7 @@ if (customSubsonicEndpoints) {
     .filter(Boolean);
   for (const ep of extra) {
     ALLOWED_AUTH_ENDPOINTS.add(ep);
-    ALLOWED_GUEST_ENDPOINTS.add(ep);
+    ALLOWED_GUEST_TOKEN_ENDPOINTS.add(ep);
   }
 }
 
@@ -678,7 +683,49 @@ app.get(['/api/demo/status', '/Holad/api/demo/status'], (_req, res) => {
   res.json(demoManager.getPoolStats());
 });
 
-app.get(['/api/demo/session', '/Holad/api/demo/session'], (req, res) => {
+function createRateLimiter(windowMs: number, maxRequests: number, errorMessage: string): express.RequestHandler {
+  const rateMap = new Map<string, { count: number; resetAt: number }>();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const entry = rateMap.get(ip);
+
+    if (!entry || now >= entry.resetAt) {
+      setBoundedCache(rateMap, ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+
+    if (entry.count >= maxRequests) {
+      return res.status(429).json({ error: errorMessage });
+    }
+
+    entry.count += 1;
+    return next();
+  };
+}
+
+const saveCredentialsRateLimiter = createRateLimiter(
+  60 * 1000,
+  20,
+  'Too many credential attempts. Please wait a minute and try again.'
+);
+const subsonicProxyRateLimiter = createRateLimiter(
+  60 * 1000,
+  180,
+  'Too many Subsonic proxy requests. Please slow down and try again.'
+);
+const demoSessionRateLimiter = createRateLimiter(
+  60 * 1000,
+  30,
+  'Too many demo session requests. Please wait a minute and try again.'
+);
+const guestShareTokenRateLimiter = createRateLimiter(
+  60 * 1000,
+  30,
+  'Too many share token requests. Please wait a minute and try again.'
+);
+
+app.get(['/api/demo/session', '/Holad/api/demo/session'], demoSessionRateLimiter, (req, res) => {
   if (!demoManager.isEnabled()) {
     return res.json({ demoMode: false });
   }
@@ -720,7 +767,7 @@ app.get(['/api/demo/session', '/Holad/api/demo/session'], (req, res) => {
   });
 });
 
-app.post(['/api/guest/share-token', '/Holad/api/guest/share-token'], express.json(), async (req, res) => {
+app.post(['/api/guest/share-token', '/Holad/api/guest/share-token'], guestShareTokenRateLimiter, express.json(), async (req, res) => {
   const authUser = await resolveAuthUserId(req);
   if (!authUser) {
     return res.status(401).json({ error: 'Unauthorized: Authentication required' });
@@ -759,28 +806,6 @@ app.post(['/api/demo/heartbeat', '/Holad/api/demo/heartbeat'], express.json(), (
   const refreshed = demoManager.heartbeat(sessionId);
   res.json({ success: refreshed });
 });
-
-const saveCredentialsRateMap = new Map<string, { count: number; resetAt: number }>();
-const SAVE_CREDENTIALS_WINDOW_MS = 60 * 1000;
-const SAVE_CREDENTIALS_MAX_REQUESTS = 20;
-
-const saveCredentialsRateLimiter: express.RequestHandler = (req, res, next) => {
-  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-  const now = Date.now();
-  const entry = saveCredentialsRateMap.get(ip);
-
-  if (!entry || now >= entry.resetAt) {
-    setBoundedCache(saveCredentialsRateMap, ip, { count: 1, resetAt: now + SAVE_CREDENTIALS_WINDOW_MS });
-    return next();
-  }
-
-  if (entry.count >= SAVE_CREDENTIALS_MAX_REQUESTS) {
-    return res.status(429).json({ error: 'Too many credential attempts. Please wait a minute and try again.' });
-  }
-
-  entry.count += 1;
-  return next();
-};
 
 app.post('/api/save-credentials', saveCredentialsRateLimiter, express.json({ limit: '1mb' }), async (req, res) => {
   const { url: originalUrl, username, token, salt } = req.body;
@@ -952,8 +977,6 @@ async function executeWithFailover(req: express.Request, res: express.Response, 
 }
 
 // Proxy generic subsonic API requests for guests
-const holadHistoryCache = new Map<string, any[]>();
-const historyTimers = new Map<string, NodeJS.Timeout>();
 const validateAuthCache = new Map<string, number>();
 
 const validateRestAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -1021,7 +1044,7 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
     return res.status(403).send('Forbidden: Unauthorized server URL or user');
   }
 
-  const cacheKey = `${user}:${token}`;
+  const cacheKey = `${url.replace(/\/$/, '')}:${user}:${token}:${salt}`;
   const now = Date.now();
   if (validateAuthCache.has(cacheKey) && now - validateAuthCache.get(cacheKey)! < 5 * 60 * 1000) {
     return next();
@@ -1961,7 +1984,7 @@ app.get(['/api/cover/:id', '/Holad/api/cover/:id'], async (req, res) => {
   );
 });
 
-app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/subsonic/:endpoint', '/Holad/api/subsonic/rest/:endpoint'], async (req, res) => {
+app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/subsonic/:endpoint', '/Holad/api/subsonic/rest/:endpoint'], subsonicProxyRateLimiter, async (req, res) => {
   const endpoint = req.params.endpoint as string;
 
   if (endpoint === 'getCoverArt') {
@@ -1970,6 +1993,14 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
       return res.status(404).send('Cover art not found');
     }
   }
+
+  const queryParams = new URLSearchParams(req.query as any);
+  if (endpoint === 'getCoverArt' && req.query.size !== undefined) {
+    const rawSize = parseInt(String(req.query.size), 10);
+    const clampedSize = (!isNaN(rawSize) && rawSize > 0) ? Math.min(1200, Math.max(50, rawSize)) : 300;
+    queryParams.set('size', String(clampedSize));
+  }
+  const query = queryParams.toString();
 
   const { u, t, s, serverUrl } = req.query;
 
@@ -1991,7 +2022,6 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
       }
     }
     if (targetServer) {
-      const query = new URLSearchParams(req.query as any).toString();
       try {
         const fullUrl = `${targetServer.replace(/\/$/, '')}/rest/${endpoint}?${query}`;
         const response = await fetch(fullUrl, { signal: AbortSignal.timeout(10000) });
@@ -2014,13 +2044,16 @@ app.all(['/api/subsonic/:endpoint', '/api/subsonic/rest/:endpoint', '/Holad/api/
       }
     }
   }
-  
-  if (!ALLOWED_GUEST_ENDPOINTS.has(endpoint)) {
-    console.warn(`Blocked unauthorized access attempt to endpoint: ${endpoint}`);
-    return res.status(403).send('Forbidden: Endpoint not allowed for guest access');
-  }
 
-  const query = new URLSearchParams(req.query as any).toString();
+  if (!ALLOWED_GUEST_ENDPOINTS.has(endpoint)) {
+    const rawToken = extractGuestToken(req);
+    const payload = rawToken ? verifyGuestToken(rawToken) : null;
+    const isValidCohost = payload?.scope !== 'room_cohost' || (!!payload.roomId && rooms.has(payload.roomId));
+    if (!payload || payload.library !== true || !isValidCohost || !ALLOWED_GUEST_TOKEN_ENDPOINTS.has(endpoint)) {
+      console.warn(`Blocked unauthorized access attempt to endpoint: ${endpoint}`);
+      return res.status(403).send('Forbidden: Endpoint not allowed for guest access');
+    }
+  }
   
   await executeWithFailover(req, res, 
     (account) => {
@@ -2176,7 +2209,7 @@ app.get(streamRoutes, async (req, res) => {
     return res.status(403).json({ error: 'Forbidden: Invalid guest token scope' });
   }
 
-  const quotaKey = `${req.ip || 'unknown'}:${payload.jti}`;
+  const quotaKey = `guest_stream:${req.ip || 'unknown'}`;
   const quota = trackStreamQuota(quotaKey, trackId);
   if (!quota.allowed) {
     return res.status(429).json({ error: 'Too many unique tracks streamed by guest session' });

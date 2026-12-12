@@ -130,6 +130,12 @@ export function registerConnectSocketHandlers(
         return;
       }
 
+      if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(auth.url.replace(/\/$/, ''))) {
+        socket.emit('holad_authError', { code: 'AUTH_FAILED', message: 'Unauthorized server URL' });
+        socket.disconnect();
+        return;
+      }
+
       // Try resolving URL candidates for Subsonic verification
       const candidates = options?.getNavidromeCandidates 
         ? options.getNavidromeCandidates(auth.url, dbAccount?.url) 
@@ -138,6 +144,9 @@ export function registerConnectSocketHandlers(
       let isPingSuccessful = false;
 
       for (const candidate of candidates) {
+        if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(candidate.replace(/\/$/, ''))) {
+          continue;
+        }
         try {
           const pingUrl = `${candidate.replace(/\/$/, '')}/rest/ping.view?u=${encodeURIComponent(auth.user)}&t=${encodeURIComponent(auth.token)}&s=${encodeURIComponent(auth.salt)}&v=1.16.1&c=StreamNavi&f=json`;
           const response = await fetch(pingUrl, { signal: AbortSignal.timeout(3000) });

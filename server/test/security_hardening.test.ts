@@ -448,6 +448,73 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       expect(resView.status).toBe(403);
     });
 
+    it('rejects unauthenticated guest access to /api/subsonic/stream, getArtists, and search3 with 403', async () => {
+      for (const ep of ['/api/subsonic/stream?id=1', '/api/subsonic/getArtists', '/api/subsonic/search3?query=test']) {
+        const res = await request(app).get(ep);
+        expect(res.status).toBe(403);
+      }
+
+      // Even with a valid library:true guestToken, /api/subsonic/stream must still be 403
+      const demoToken = signGuestToken({
+        scope: 'demo',
+        demoSessionId: 'demo-subsonic-test',
+        library: true
+      });
+      const streamWithToken = await request(app)
+        .get('/api/subsonic/stream?id=1')
+        .set('x-guest-token', demoToken);
+      expect(streamWithToken.status).toBe(403);
+    });
+
+    it('shares trackStreamQuota across different guestTokens (different jti) from the same IP', async () => {
+      const roomId = `room-jti-quota-${Date.now()}`;
+      rooms.set(roomId, {
+        hostId: 'host-jti',
+        currentTrackId: null,
+        currentTime: 0,
+        isPlaying: false,
+        queue: [],
+        currentIndex: 0,
+        isAutoDjEnabled: false,
+        participants: [],
+        stateVersion: 1
+      });
+
+      try {
+        const token1 = signGuestToken({
+          scope: 'room_listener',
+          roomId,
+          library: false
+        });
+        const token2 = signGuestToken({
+          scope: 'room_listener',
+          roomId,
+          library: false
+        });
+
+        // Stream 15 unique tracks with token1 (should not hit 429)
+        for (let i = 1; i <= 15; i++) {
+          const res = await request(app)
+            .get(`/api/stream/trk-jti-share-${i}`)
+            .set('x-guest-token', token1);
+          expect(res.status).not.toBe(429);
+          expect(res.status).not.toBe(401);
+        }
+
+        // Stream 11 more unique tracks with token2 (different jti, same IP) -> must hit 429 by 26th total
+        const token2Statuses: number[] = [];
+        for (let i = 16; i <= 26; i++) {
+          const res = await request(app)
+            .get(`/api/stream/trk-jti-share-${i}`)
+            .set('x-guest-token', token2);
+          token2Statuses.push(res.status);
+        }
+        expect(token2Statuses).toContain(429);
+      } finally {
+        rooms.delete(roomId);
+      }
+    });
+
     it('isOriginAllowed enforces Tauri, same-origin host, and CORS_ORIGIN rules', () => {
       expect(isOriginAllowed(undefined)).toBe(true);
       expect(isOriginAllowed('http://tauri.localhost')).toBe(true);
