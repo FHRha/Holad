@@ -523,7 +523,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           effectiveIsAvailable = true;
         } else {
           if (prevTrackIdRef.current !== currentTrack.id) {
-            engineRef.current.pause();
+            if (!(isNativeAudio && usePlayerStore.getState().isPlaying)) {
+              engineRef.current.pause();
+            }
           }
           return;
         }

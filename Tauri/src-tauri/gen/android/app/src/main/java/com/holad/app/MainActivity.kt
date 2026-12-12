@@ -118,7 +118,7 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     super.onPause()
     MediaService.setAppInForeground(false)
-    if (MediaService.isPlaybackActive) {
+    if (MediaService.isPlaybackActive || MediaService.isRunning) {
       // WryActivity.onPause() calls mWebView.onPause(); keep JS execution and timers active
       // during background playback so "track-ended" and media notification actions can switch tracks.
       getWebView()?.let { wv ->
@@ -130,7 +130,7 @@ class MainActivity : TauriActivity() {
 
   override fun onStop() {
     super.onStop()
-    if (MediaService.isPlaybackActive) {
+    if (MediaService.isPlaybackActive || MediaService.isRunning) {
       getWebView()?.let { wv ->
         wv.onResume()
         wv.resumeTimers()

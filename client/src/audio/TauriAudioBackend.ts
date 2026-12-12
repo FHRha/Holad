@@ -41,6 +41,8 @@ export class TauriAudioBackend implements IAudioEngine {
     private activeTrackUrl: string | null = null;
     private bufferedPercent: number = 100;
     private isTransitioningActive: boolean = false;
+    private transitionStartedAt: number = 0;
+    private userPaused: boolean = false;
     private transitionTimeoutId: any = null;
     private proactivePreloadTimeoutId: any = null;
     private visibilityHandler: (() => void) | null = null;
@@ -89,7 +91,7 @@ export class TauriAudioBackend implements IAudioEngine {
     private setupVisibilityListener(): void {
         if (typeof document === 'undefined') return;
         this.visibilityHandler = () => {
-            if (document.visibilityState === 'hidden' && this.isPlaying && !this.isTransitioningActive) {
+            if (document.visibilityState === 'hidden' && this.isPlaying && !this.isTransitioning()) {
                 this.clearProactivePreloadTimer();
                 this.checkPreloadAndGapless(true);
             }
@@ -109,7 +111,7 @@ export class TauriAudioBackend implements IAudioEngine {
         if (!this.isPlaying) return;
         this.proactivePreloadTimeoutId = setTimeout(() => {
             this.proactivePreloadTimeoutId = null;
-            if (this.isPlaying && !this.isTransitioningActive) {
+            if (this.isPlaying && !this.isTransitioning()) {
                 this.checkPreloadAndGapless(true);
             }
         }, delayMs);
@@ -209,8 +211,13 @@ export class TauriAudioBackend implements IAudioEngine {
                 if (typeof payload?.generation === 'number' && this.lastEndedGeneration === payload.generation) {
                     return;
                 }
+                if (this.userPaused) {
+                    console.log('[TauriAudioBackend] Ignoring track-ended because userPaused is true');
+                    return;
+                }
                 // Protection against phantom ended events when paused/stopped, while still handling ended if playback-state-changed arrived first
-                const wasPlayingOrEndedNaturally = this.isPlaying || this.lastNativeStatus === 'ended';
+                // or if Rust explicitly emitted status === 'ended' without a manual pause.
+                const wasPlayingOrEndedNaturally = this.isPlaying || this.lastNativeStatus === 'ended' || payload?.status === 'ended';
                 if (!wasPlayingOrEndedNaturally) {
                     console.log('[TauriAudioBackend] Ignoring track-ended while paused/stopped');
                     return;
@@ -218,12 +225,12 @@ export class TauriAudioBackend implements IAudioEngine {
                 if (payload?.status && payload.status !== 'ended') {
                     return;
                 }
-                if (this.isTransitioningActive) {
+                if (this.isTransitioning()) {
                     console.log('[TauriAudioBackend] Ignoring track-ended during active crossfade transition');
                     return;
                 }
                 const currentUrl = this.activeTrackUrl || this.currentTrack?.streamUrl || this.currentTrack?.src;
-                if (payload?.url && currentUrl && payload.url !== currentUrl) {
+                if (payload?.url && currentUrl && !this.isSameTrackUrl(payload.url, currentUrl)) {
                     console.log(`[TauriAudioBackend] Ignoring track-ended from previous track URL: "${payload.url}" (active: "${currentUrl}")`);
                     return;
                 }
@@ -248,6 +255,8 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.lastEndedGeneration = null;
                 this.lastNativeStatus = payload.status || 'playing';
                 this.isTransitioningActive = false;
+                this.transitionStartedAt = 0;
+                this.userPaused = false;
 
                 const pStore = usePlayerStore.getState();
                 let matchedTrack: any = null;
@@ -292,6 +301,9 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.emit('trackTransitioned', this.activeTrackId, payload);
 
                 if (this.isPlaying) {
+                    if (typeof document !== 'undefined' && document.hidden) {
+                        this.checkPreloadAndGapless(true);
+                    }
                     this.scheduleProactivePreload(800);
                 }
             });
@@ -324,6 +336,9 @@ export class TauriAudioBackend implements IAudioEngine {
         this.activeTrackId = track?.id || null;
         const autoplay = options.autoplay ?? true;
         this.isPlaying = autoplay;
+        if (autoplay) {
+            this.userPaused = false;
+        }
 
         let streamUrl = track?.streamUrl || track?.src || (typeof track === 'string' ? track : '');
         if (!streamUrl && track?.id) {
@@ -363,14 +378,17 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.transitionTimeoutId = null;
             }
             this.isTransitioningActive = false;
+            this.transitionStartedAt = 0;
         }
 
         if (shouldCrossfade) {
             console.log(`[TauriAudioBackend] audio_crossfade initiating with url: "${streamUrl}", duration: ${crossfadeDur}, curve: ${crossfadeCurve}`);
             this.isTransitioningActive = true;
+            this.transitionStartedAt = Date.now();
             if (this.transitionTimeoutId) clearTimeout(this.transitionTimeoutId);
             this.transitionTimeoutId = setTimeout(() => {
                 this.isTransitioningActive = false;
+                this.transitionStartedAt = 0;
             }, (crossfadeDur + 0.5) * 1000);
 
             try {
@@ -406,7 +424,12 @@ export class TauriAudioBackend implements IAudioEngine {
                 if (this.duration > 0) {
                     this.emit('durationchange', this.duration);
                 }
+                this.isTransitioningActive = false;
+                this.transitionStartedAt = 0;
                 if (this.isPlaying) {
+                    if (typeof document !== 'undefined' && document.hidden) {
+                        this.checkPreloadAndGapless(true);
+                    }
                     this.scheduleProactivePreload(Math.max(1500, crossfadeDur * 1000));
                 }
                 return;
@@ -420,6 +443,7 @@ export class TauriAudioBackend implements IAudioEngine {
                         this.transitionTimeoutId = null;
                     }
                     this.isTransitioningActive = false;
+                    this.transitionStartedAt = 0;
                 }
             }
         }
@@ -453,6 +477,9 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.emit('durationchange', this.duration);
             }
             if (this.isPlaying) {
+                if (typeof document !== 'undefined' && document.hidden) {
+                    this.checkPreloadAndGapless(true);
+                }
                 this.scheduleProactivePreload(1500);
             }
         } catch (e) {
@@ -465,12 +492,14 @@ export class TauriAudioBackend implements IAudioEngine {
 
     public pause(): void {
         this.playToken++;
+        this.userPaused = true;
         this.isPlaying = false;
         if (this.transitionTimeoutId) {
             clearTimeout(this.transitionTimeoutId);
             this.transitionTimeoutId = null;
         }
         this.isTransitioningActive = false;
+        this.transitionStartedAt = 0;
         this.clearProactivePreloadTimer();
         this.stopVisualizer();
         console.log('[TauriAudioBackend] Pausing playback via audio_pause');
@@ -481,12 +510,14 @@ export class TauriAudioBackend implements IAudioEngine {
 
     public stop(): void {
         this.playToken++;
+        this.userPaused = true;
         this.isPlaying = false;
         if (this.transitionTimeoutId) {
             clearTimeout(this.transitionTimeoutId);
             this.transitionTimeoutId = null;
         }
         this.isTransitioningActive = false;
+        this.transitionStartedAt = 0;
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
         this.lastNativeStatus = 'idle';
@@ -502,6 +533,7 @@ export class TauriAudioBackend implements IAudioEngine {
     }
 
     public async resume(): Promise<void> {
+        this.userPaused = false;
         this.isPlaying = true;
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
@@ -514,6 +546,9 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.currentTime = state.currentTime;
             }
             if (this.isPlaying) {
+                if (typeof document !== 'undefined' && document.hidden) {
+                    this.checkPreloadAndGapless(true);
+                }
                 this.scheduleProactivePreload(1500);
             }
         } catch (e: any) {
@@ -702,7 +737,7 @@ export class TauriAudioBackend implements IAudioEngine {
         const isBackground = typeof document !== 'undefined' && document.hidden;
         const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled || isBackground;
         if (!allowPreload) return;
-        if (this.isTransitioningActive) return;
+        if (this.isTransitioning()) return;
         if (!proactive && !this.isWithinPreloadLookahead()) return;
         if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled && !isBackground) return;
 
@@ -759,7 +794,7 @@ export class TauriAudioBackend implements IAudioEngine {
             });
         }
 
-        if (this.isPlaying && !this.isTransitioningActive) {
+        if (this.isPlaying && !this.isTransitioning()) {
             this.scheduleProactivePreload(500);
         }
     }
@@ -811,7 +846,22 @@ export class TauriAudioBackend implements IAudioEngine {
     }
 
     public isTransitioning(): boolean {
+        if (
+            this.isTransitioningActive &&
+            this.transitionStartedAt > 0 &&
+            Date.now() - this.transitionStartedAt > (this.settings.crossfadeDuration + 1.5) * 1000
+        ) {
+            this.isTransitioningActive = false;
+            this.transitionStartedAt = 0;
+        }
         return this.isTransitioningActive;
+    }
+
+    private isSameTrackUrl(urlA: string, urlB: string): boolean {
+        if (urlA === urlB) return true;
+        const baseA = urlA.split('?')[0].split('#')[0];
+        const baseB = urlB.split('?')[0].split('#')[0];
+        return Boolean(baseA && baseB && baseA === baseB);
     }
 
     public on(event: string, listener: (...args: any[]) => void): void {

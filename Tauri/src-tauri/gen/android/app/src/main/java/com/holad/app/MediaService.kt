@@ -17,7 +17,9 @@ import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
@@ -133,6 +135,15 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var lastMediaButtonTime: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val releaseLocksRunnable = Runnable {
+        Log.i("MediaService", "releaseLocksRunnable: grace period expired, releasing locks")
+        releaseWakeLock()
+        releaseWifiLock()
+        if (!resumeOnFocusGain) {
+            abandonAudioFocus()
+        }
+    }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -187,6 +198,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(releaseLocksRunnable)
         releaseWakeLock()
         releaseWifiLock()
         unregisterNoisyReceiver()
@@ -203,6 +215,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         super.onTaskRemoved(rootIntent)
         Log.i("MediaService", "MediaService onTaskRemoved: isPlayingState=$isPlayingState")
         if (!isPlayingState) {
+            mainHandler.removeCallbacks(releaseLocksRunnable)
             releaseWakeLock()
             releaseWifiLock()
             abandonAudioFocus()
@@ -608,10 +621,12 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     fun handleStop() {
         Log.i("MediaService", "handleStop invoked")
+        mainHandler.removeCallbacks(releaseLocksRunnable)
         isPlayingState = false
         syncPlaybackActiveFlag()
         releaseWakeLock()
         releaseWifiLock()
+        abandonAudioFocus()
         val listener = actionListener ?: MediaSessionPlugin.instance
         listener?.onMediaAction("stop")
         stopForegroundInternal()
@@ -735,6 +750,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         }
 
         if (effectiveIsPlaying) {
+            mainHandler.removeCallbacks(releaseLocksRunnable)
             markPlaybackStarted()
             acquireWakeLock()
             if (isStreaming) {
@@ -746,11 +762,8 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             if (wasPlaying) {
                 markPlaybackPaused()
             }
-            releaseWakeLock()
-            releaseWifiLock()
-            if (!resumeOnFocusGain) {
-                abandonAudioFocus()
-            }
+            mainHandler.removeCallbacks(releaseLocksRunnable)
+            mainHandler.postDelayed(releaseLocksRunnable, 15_000L)
         }
 
         val state = if (effectiveIsPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
