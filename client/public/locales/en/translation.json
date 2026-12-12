@@ -777,7 +777,8 @@
     "login_progress": "Logging in...",
     "kicked": "You have been kicked from the session",
     "session": "Jam Session",
-    "room_label": "Room:"
+    "room_label": "Room:",
+    "host_select_track": "The host needs to select a track to listen"
   },
   "sync": {
     "title": "History Sync",

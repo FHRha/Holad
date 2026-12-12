@@ -29,7 +29,7 @@
   <p><i>Click any logo above or the Live Demo button to open an interactive demonstration in your browser without installation.</i></p>
 
   [![GitHub release (latest by date)](https://img.shields.io/github/v/release/FHRha/Holad)](https://github.com/FHRha/Holad/releases)
-  [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](LICENSE)
+  [![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
   [![VirusTotal Scanned](https://img.shields.io/badge/VirusTotal-Scanned-success?logo=virustotal)](https://github.com/FHRha/Holad/releases)
 
   <br />
@@ -84,23 +84,6 @@ Holad provides an official multi-arch Docker image (`ghcr.io/fhrha/holad:latest`
 Detailed configuration guides, environment parameters, and ready-to-use recipes (stacks with Navidrome, Caddy, Nginx):
 - <a href="docs/docker_en.md"><img src="https://raw.githubusercontent.com/lipis/flag-icons/main/flags/4x3/gb.svg" alt="English" width="20" style="border-radius: 2px; vertical-align: middle; margin-right: 4px;" /></a> [**Docker Deployment Guide (English)**](docs/docker_en.md)
 - <a href="docs/docker.md"><img src="https://raw.githubusercontent.com/lipis/flag-icons/main/flags/4x3/ru.svg" alt="Русский" width="20" style="border-radius: 2px; vertical-align: middle; margin-right: 4px;" /></a> [**Руководство по Docker на русском**](docs/docker.md)
-
----
-
-### Bare-metal Installation without Docker (Linux)
-
-If you prefer installing directly onto your host OS:
-
-```bash
-curl -sSL https://raw.githubusercontent.com/FHRha/Holad/main/install.sh | bash
-```
-
-The script interactively prompts for the internal port (default 4000), web base path (`BASE_PATH`, default `/` for root, or any subpath like `/Holad`), and `systemd` service creation.
-Parameters can be passed directly on the command line:
-```bash
-curl -sSL https://raw.githubusercontent.com/FHRha/Holad/main/install.sh | bash -s -- --port 4000 --base-path /Holad
-```
-*For manual builds, use `build_release.sh` (Linux/macOS) or `build_release.bat` (Windows).*
 
 ### Nginx Configuration
 

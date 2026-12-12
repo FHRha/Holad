@@ -1,6 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import nodeCrypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import Database from 'better-sqlite3';
 import * as database from '../src/database.js';
+import { encryptWithKey, decryptWithKey, migrateEncryptionKeyIfNeeded } from '../src/db/crypto.js';
 
 describe('Database Social & Friend Functions', () => {
   const id = Date.now().toString();
@@ -762,6 +767,201 @@ describe('Listening Statistics (stats_daily, stats_plays, streak, pruning)', () 
     expect(clearedStats.totalPlays).toBe(0);
     expect(clearedStats.streak).toBe(0);
     expect(clearedStats.topArtists).toEqual([]);
+  });
+});
+
+describe('Encryption Key Migration & Foreign Keys', () => {
+  it('migrates valid legacy .encryption_key and re-encrypts navidrome_accounts and integrations atomically', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holad-key-valid-'));
+    const oldKeyPath = path.join(tmpDir, 'old', '.encryption_key');
+    const newKeyPath = path.join(tmpDir, 'data', '.encryption_key');
+    const prevEnvKey = process.env.ENCRYPTION_KEY;
+    delete process.env.ENCRYPTION_KEY;
+
+    const testDb = new Database(':memory:');
+    try {
+      database.initSchema(testDb);
+      const oldKey = nodeCrypto.randomBytes(32);
+      fs.mkdirSync(path.dirname(oldKeyPath), { recursive: true });
+      fs.writeFileSync(oldKeyPath, oldKey.toString('hex'), { mode: 0o600 });
+
+      testDb.prepare('INSERT INTO users (user_id, username) VALUES (?, ?)').run('u_mig_1', 'miguser');
+      testDb
+        .prepare('INSERT INTO navidrome_accounts (url, user, token, salt, pass) VALUES (?, ?, ?, ?, ?)')
+        .run(
+          'http://navidrome.local',
+          'miguser',
+          encryptWithKey('tok_secret', oldKey),
+          encryptWithKey('salt_secret', oldKey),
+          encryptWithKey('pass_secret', oldKey)
+        );
+      testDb
+        .prepare('INSERT INTO integrations (user_id, integration_name, encrypted_token) VALUES (?, ?, ?)')
+        .run('u_mig_1', 'lastfm', encryptWithKey('lfm_secret', oldKey));
+
+      migrateEncryptionKeyIfNeeded(testDb, { oldKeyPath, newKeyPath });
+
+      expect(fs.existsSync(newKeyPath)).toBe(true);
+      expect(fs.existsSync(oldKeyPath)).toBe(false);
+      expect(fs.existsSync(`${oldKeyPath}.migrated`)).toBe(true);
+
+      const newKeyHex = fs.readFileSync(newKeyPath, 'utf8').trim();
+      expect(newKeyHex).toMatch(/^[0-9a-f]{64}$/i);
+      const newKey = Buffer.from(newKeyHex, 'hex');
+      expect(newKey.equals(oldKey)).toBe(false);
+
+      const acc = testDb
+        .prepare('SELECT token, salt, pass FROM navidrome_accounts WHERE user = ?')
+        .get('miguser') as { token: string; salt: string; pass: string };
+      expect(decryptWithKey(acc.token, newKey)).toBe('tok_secret');
+      expect(decryptWithKey(acc.salt, newKey)).toBe('salt_secret');
+      expect(decryptWithKey(acc.pass, newKey)).toBe('pass_secret');
+      expect(decryptWithKey(acc.token, oldKey)).toBeNull();
+
+      const integ = testDb
+        .prepare('SELECT encrypted_token FROM integrations WHERE user_id = ?')
+        .get('u_mig_1') as { encrypted_token: string };
+      expect(decryptWithKey(integ.encrypted_token, newKey)).toBe('lfm_secret');
+    } finally {
+      if (prevEnvKey !== undefined) process.env.ENCRYPTION_KEY = prevEnvKey;
+      testDb.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not touch DB and creates new key when legacy .encryption_key has invalid format', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holad-key-invalid-'));
+    const oldKeyPath = path.join(tmpDir, 'old', '.encryption_key');
+    const newKeyPath = path.join(tmpDir, 'data', '.encryption_key');
+    const prevEnvKey = process.env.ENCRYPTION_KEY;
+    delete process.env.ENCRYPTION_KEY;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const testDb = new Database(':memory:');
+    try {
+      database.initSchema(testDb);
+      fs.mkdirSync(path.dirname(oldKeyPath), { recursive: true });
+      fs.writeFileSync(oldKeyPath, 'corrupted-not-64-hex-chars');
+
+      testDb
+        .prepare('INSERT INTO navidrome_accounts (url, user, token, salt, pass) VALUES (?, ?, ?, ?, ?)')
+        .run('http://navidrome.local', 'badkeyuser', 'gcm:aa:bb:cc', 'salt_raw', null);
+
+      migrateEncryptionKeyIfNeeded(testDb, { oldKeyPath, newKeyPath });
+
+      expect(warnSpy).toHaveBeenCalled();
+      expect(fs.existsSync(newKeyPath)).toBe(true);
+      expect(fs.readFileSync(newKeyPath, 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/i);
+      expect(fs.existsSync(oldKeyPath)).toBe(true);
+      expect(fs.existsSync(`${oldKeyPath}.migrated`)).toBe(false);
+
+      const acc = testDb
+        .prepare('SELECT token, salt, pass FROM navidrome_accounts WHERE user = ?')
+        .get('badkeyuser') as { token: string; salt: string; pass: string | null };
+      expect(acc.token).toBe('gcm:aa:bb:cc');
+      expect(acc.salt).toBe('salt_raw');
+      expect(acc.pass).toBeNull();
+    } finally {
+      warnSpy.mockRestore();
+      if (prevEnvKey !== undefined) process.env.ENCRYPTION_KEY = prevEnvKey;
+      testDb.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves undecryptable fields untouched and logs warning during migration', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'holad-key-partial-'));
+    const oldKeyPath = path.join(tmpDir, 'old', '.encryption_key');
+    const newKeyPath = path.join(tmpDir, 'data', '.encryption_key');
+    const prevEnvKey = process.env.ENCRYPTION_KEY;
+    delete process.env.ENCRYPTION_KEY;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const testDb = new Database(':memory:');
+    try {
+      database.initSchema(testDb);
+      const oldKey = nodeCrypto.randomBytes(32);
+      const wrongKey = nodeCrypto.randomBytes(32);
+      fs.mkdirSync(path.dirname(oldKeyPath), { recursive: true });
+      fs.writeFileSync(oldKeyPath, oldKey.toString('hex'), { mode: 0o600 });
+
+      const undecryptableSalt = encryptWithKey('wrong_key_salt', wrongKey);
+      const undecryptablePass = 'not:valid:ciphertext';
+      const undecryptableInteg = encryptWithKey('wrong_key_integ', wrongKey);
+
+      testDb.prepare('INSERT INTO users (user_id, username) VALUES (?, ?)').run('u_part_1', 'partuser');
+      testDb
+        .prepare('INSERT INTO navidrome_accounts (url, user, token, salt, pass) VALUES (?, ?, ?, ?, ?)')
+        .run(
+          'http://navidrome.local',
+          'partuser',
+          encryptWithKey('good_token', oldKey),
+          undecryptableSalt,
+          undecryptablePass
+        );
+      testDb
+        .prepare('INSERT INTO integrations (user_id, integration_name, encrypted_token) VALUES (?, ?, ?)')
+        .run('u_part_1', 'yandex', undecryptableInteg);
+
+      migrateEncryptionKeyIfNeeded(testDb, { oldKeyPath, newKeyPath });
+
+      const newKey = Buffer.from(fs.readFileSync(newKeyPath, 'utf8').trim(), 'hex');
+      const acc = testDb
+        .prepare('SELECT token, salt, pass FROM navidrome_accounts WHERE user = ?')
+        .get('partuser') as { token: string; salt: string; pass: string };
+      expect(decryptWithKey(acc.token, newKey)).toBe('good_token');
+      expect(acc.salt).toBe(undecryptableSalt);
+      expect(acc.pass).toBe(undecryptablePass);
+
+      const integ = testDb
+        .prepare('SELECT encrypted_token FROM integrations WHERE user_id = ?')
+        .get('u_part_1') as { encrypted_token: string };
+      expect(integ.encrypted_token).toBe(undecryptableInteg);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('3 field(s)'));
+      expect(fs.existsSync(`${oldKeyPath}.migrated`)).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+      if (prevEnvKey !== undefined) process.env.ENCRYPTION_KEY = prevEnvKey;
+      testDb.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces PRAGMA foreign_keys = ON and cleans up orphaned rows during initSchema', () => {
+    expect(database.db.pragma('foreign_keys', { simple: true })).toBe(1);
+
+    expect(() => {
+      database.db
+        .prepare('INSERT INTO preferences (user_id, theme) VALUES (?, ?)')
+        .run('nonexistent_fk_user_' + Date.now(), 'dark');
+    }).toThrow(/FOREIGN KEY constraint failed/i);
+
+    const uid = 'fk_cascade_user_' + Date.now();
+    database.ensureUserExists(uid);
+    database.db.prepare('INSERT INTO preferences (user_id, theme) VALUES (?, ?)').run(uid, 'dark');
+    database.db.prepare('DELETE FROM users WHERE user_id = ?').run(uid);
+    const pref = database.db.prepare('SELECT * FROM preferences WHERE user_id = ?').get(uid);
+    expect(pref).toBeUndefined();
+
+    // Verify initSchema cleans up pre-existing orphaned rows safely
+    const orphanDb = new Database(':memory:');
+    try {
+      orphanDb.pragma('foreign_keys = OFF');
+      database.initSchema(orphanDb);
+      orphanDb.prepare('INSERT INTO preferences (user_id, theme) VALUES (?, ?)').run('orphan_user', 'light');
+      orphanDb
+        .prepare('INSERT INTO integrations (user_id, integration_name, encrypted_token) VALUES (?, ?, ?)')
+        .run('orphan_user', 'lastfm', 'tok');
+
+      orphanDb.pragma('foreign_keys = ON');
+      database.initSchema(orphanDb);
+
+      expect(orphanDb.prepare('SELECT COUNT(*) as c FROM preferences').get()).toEqual({ c: 0 });
+      expect(orphanDb.prepare('SELECT COUNT(*) as c FROM integrations').get()).toEqual({ c: 0 });
+    } finally {
+      orphanDb.close();
+    }
   });
 });
 

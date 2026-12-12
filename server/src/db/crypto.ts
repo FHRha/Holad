@@ -1,6 +1,9 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveDbPath, type SqliteDatabase } from './connection.js';
+
+const KEY_HEX_REGEX = /^[0-9a-f]{64}$/i;
 
 // Helper to generate user_id
 export function generateUserId(login: string, passwordHash: string): string {
@@ -9,20 +12,25 @@ export function generateUserId(login: string, passwordHash: string): string {
 
 let inMemoryFallbackKey: Buffer | null = null;
 
+export function getEncryptionKeyPath(): string {
+  return path.join(path.dirname(resolveDbPath()), '.encryption_key');
+}
+
 // Secure Encryption helpers for integration tokens
 export function getMasterEncryptionKey(): Buffer {
   if (process.env.ENCRYPTION_KEY) {
     return crypto.createHash('sha256').update(String(process.env.ENCRYPTION_KEY)).digest();
   }
-  const keyFilePath = path.resolve(process.cwd(), '.encryption_key');
+  const keyFilePath = getEncryptionKeyPath();
   try {
     if (fs.existsSync(keyFilePath)) {
       const savedKey = fs.readFileSync(keyFilePath, 'utf8').trim();
-      if (savedKey.length === 64) {
+      if (KEY_HEX_REGEX.test(savedKey)) {
         return Buffer.from(savedKey, 'hex');
       }
     }
     const newKey = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(keyFilePath), { recursive: true });
     fs.writeFileSync(keyFilePath, newKey.toString('hex'), { mode: 0o600 });
     return newKey;
   } catch (err) {
@@ -44,8 +52,7 @@ export function safeTimingCompare(a: string | undefined, b: string | undefined):
 
 export const GCM_IV_LENGTH = 12;
 
-export function encrypt(text: string): string {
-  const key = getMasterEncryptionKey();
+export function encryptWithKey(text: string, key: Buffer): string {
   const iv = crypto.randomBytes(GCM_IV_LENGTH);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   let encrypted = cipher.update(text, 'utf8', 'hex');
@@ -54,9 +61,8 @@ export function encrypt(text: string): string {
   return `gcm:${iv.toString('hex')}:${authTag}:${encrypted}`;
 }
 
-export function decrypt(text: string): string | null {
+export function decryptWithKey(text: string, key: Buffer): string | null {
   try {
-    const key = getMasterEncryptionKey();
     if (text.startsWith('gcm:')) {
       const parts = text.split(':');
       if (parts.length !== 4) return null;
@@ -90,6 +96,116 @@ export function decrypt(text: string): string | null {
   } catch (e) {
     return null;
   }
+}
+
+export function encrypt(text: string): string {
+  return encryptWithKey(text, getMasterEncryptionKey());
+}
+
+export function decrypt(text: string): string | null {
+  return decryptWithKey(text, getMasterEncryptionKey());
+}
+
+export interface MigrateEncryptionKeyOptions {
+  newKeyPath?: string;
+  oldKeyPath?: string;
+}
+
+export function migrateEncryptionKeyIfNeeded(
+  database: SqliteDatabase,
+  options?: MigrateEncryptionKeyOptions
+): void {
+  if (process.env.ENCRYPTION_KEY) {
+    return;
+  }
+
+  const newKeyPath = options?.newKeyPath ?? getEncryptionKeyPath();
+  const oldKeyPath = options?.oldKeyPath ?? path.resolve(process.cwd(), '.encryption_key');
+
+  if (path.resolve(newKeyPath) === path.resolve(oldKeyPath)) {
+    return;
+  }
+  if (fs.existsSync(newKeyPath) || !fs.existsSync(oldKeyPath)) {
+    return;
+  }
+
+  const rawOldKey = fs.readFileSync(oldKeyPath, 'utf8').trim();
+  if (!KEY_HEX_REGEX.test(rawOldKey)) {
+    console.warn(
+      '[CRYPTO] Warning: Legacy .encryption_key has invalid format; leaving database untouched and creating a new key.'
+    );
+    const newKey = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(newKeyPath), { recursive: true });
+    fs.writeFileSync(newKeyPath, newKey.toString('hex'), { mode: 0o600 });
+    return;
+  }
+
+  const oldKey = Buffer.from(rawOldKey, 'hex');
+  const newKey = crypto.randomBytes(32);
+  let undecryptableCount = 0;
+
+  const reencryptAll = database.transaction(() => {
+    const accounts = database
+      .prepare('SELECT id, token, salt, pass FROM navidrome_accounts')
+      .all() as Array<{ id: number; token: string | null; salt: string | null; pass: string | null }>;
+    const updateAccount = database.prepare(
+      'UPDATE navidrome_accounts SET token = ?, salt = ?, pass = ? WHERE id = ?'
+    );
+
+    for (const row of accounts) {
+      let changed = false;
+      const fields: Array<string | null> = [row.token, row.salt, row.pass];
+      for (let i = 0; i < fields.length; i++) {
+        const val = fields[i];
+        if (typeof val === 'string' && val.length > 0) {
+          const plain = decryptWithKey(val, oldKey);
+          if (plain === null) {
+            undecryptableCount++;
+          } else {
+            fields[i] = encryptWithKey(plain, newKey);
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        updateAccount.run(fields[0], fields[1], fields[2], row.id);
+      }
+    }
+
+    const integrations = database
+      .prepare('SELECT user_id, integration_name, encrypted_token FROM integrations')
+      .all() as Array<{ user_id: string; integration_name: string; encrypted_token: string | null }>;
+    const updateIntegration = database.prepare(
+      'UPDATE integrations SET encrypted_token = ? WHERE user_id = ? AND integration_name = ?'
+    );
+
+    for (const row of integrations) {
+      if (typeof row.encrypted_token === 'string' && row.encrypted_token.length > 0) {
+        const plain = decryptWithKey(row.encrypted_token, oldKey);
+        if (plain === null) {
+          undecryptableCount++;
+        } else {
+          updateIntegration.run(
+            encryptWithKey(plain, newKey),
+            row.user_id,
+            row.integration_name
+          );
+        }
+      }
+    }
+  });
+
+  reencryptAll();
+
+  if (undecryptableCount > 0) {
+    console.warn(
+      `[CRYPTO] Warning: Could not decrypt ${undecryptableCount} field(s) with legacy key during migration; left untouched.`
+    );
+  }
+
+  fs.mkdirSync(path.dirname(newKeyPath), { recursive: true });
+  fs.writeFileSync(newKeyPath, newKey.toString('hex'), { mode: 0o600 });
+  fs.renameSync(oldKeyPath, `${oldKeyPath}.migrated`);
 }
 
 export function safeEncrypt(val: string | null | undefined): string | null {

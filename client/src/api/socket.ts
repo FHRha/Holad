@@ -635,7 +635,7 @@ class JamSocketService {
       
       const sanitizedQueue = queue ? sanitizeTracks(queue) : queue;
       const isQueueDifferent = () => {
-        if (!sanitizedQueue || sanitizedQueue.length === 0) return false;
+        if (!sanitizedQueue) return false;
         if (!store.queue || sanitizedQueue.length !== store.queue.length) return true;
         for (let i = 0; i < sanitizedQueue.length; i++) {
           if (sanitizedQueue[i].id !== store.queue[i].id) return true;
@@ -651,7 +651,10 @@ class JamSocketService {
 
       // Apply queue if present (initial join or real change)
       if (isQueueDifferent()) {
-        usePlayerStore.setState({ queue: sanitizedQueue, currentIndex: currentIndex !== undefined ? currentIndex : 0 });
+        usePlayerStore.setState({
+          queue: sanitizedQueue,
+          currentIndex: sanitizedQueue.length === 0 ? -1 : (currentIndex !== undefined ? currentIndex : 0)
+        });
       } else if (currentIndex !== undefined && currentIndex !== store.currentIndex) {
         usePlayerStore.setState({ currentIndex });
       }

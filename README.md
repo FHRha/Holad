@@ -29,7 +29,7 @@
   <p><i>Нажмите на любой логотип выше или на кнопку Live Demo, чтобы открыть интерактивную демонстрацию в браузере без установки.</i></p>
 
   [![GitHub release (latest by date)](https://img.shields.io/github/v/release/FHRha/Holad)](https://github.com/FHRha/Holad/releases)
-  [![License: Non-Commercial](https://img.shields.io/badge/License-Non_Commercial-red.svg)](LICENSE)
+  [![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
   [![VirusTotal Scanned](https://img.shields.io/badge/VirusTotal-Scanned-success?logo=virustotal)](https://github.com/FHRha/Holad/releases)
 
   <br />
@@ -84,23 +84,6 @@
 Подробное руководство по настройке, параметры окружения и готовые рецепты (связка с Navidrome, Caddy, Nginx):
 - <a href="docs/docker.md"><img src="https://raw.githubusercontent.com/lipis/flag-icons/main/flags/4x3/ru.svg" alt="Русский" width="20" style="border-radius: 2px; vertical-align: middle; margin-right: 4px;" /></a> [**Руководство по Docker на русском**](docs/docker.md)
 - <a href="docs/docker_en.md"><img src="https://raw.githubusercontent.com/lipis/flag-icons/main/flags/4x3/gb.svg" alt="English" width="20" style="border-radius: 2px; vertical-align: middle; margin-right: 4px;" /></a> [**Docker Deployment Guide (English)**](docs/docker_en.md)
-
----
-
-### Установка на хост без Docker (Linux)
-
-Если вы предпочитаете классическую установку напрямую на сервер:
-
-```bash
-curl -sSL https://raw.githubusercontent.com/FHRha/Holad/main/install.sh | bash
-```
-
-Скрипт интерактивно запросит порт (по умолчанию 4000), базовый путь маршрутизации (`BASE_PATH`, по умолчанию `/` для корня, либо любую подпапку вроде `/Holad`) и создание службы `systemd`. 
-Параметры можно передать сразу в одну строку:
-```bash
-curl -sSL https://raw.githubusercontent.com/FHRha/Holad/main/install.sh | bash -s -- --port 4000 --base-path /Holad
-```
-*Для ручной сборки используйте `build_release.sh` (Linux/macOS) или `build_release.bat` (Windows).*
 
 ### Настройка Nginx
 

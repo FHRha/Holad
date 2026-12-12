@@ -270,6 +270,19 @@ export default function FullScreenPlayerUI({
         </div>
       </div>
 
+      {role === 'listener' && queue.length === 0 ? (
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-6 sm:p-10 text-center max-w-md mx-auto">
+          <div className="w-20 h-20 rounded-full bg-primary/15 border border-primary/30 flex items-center justify-center mb-6 text-primary shadow-lg">
+            <Radio size={36} />
+          </div>
+          <h2 className="text-xl sm:text-2xl font-bold text-white mb-2">
+            {t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')}
+          </h2>
+          <p className="text-sm sm:text-base text-white/60">
+            {t('player.waiting_track')}
+          </p>
+        </div>
+      ) : (
       <div className="relative z-10 flex w-full h-full p-8 md:p-10 gap-8 lg:gap-16 pt-20 md:pt-24 pb-20 items-stretch justify-center max-w-[1600px] mx-auto">
         
         <div className="flex-1 flex flex-col items-center justify-center max-w-[600px]">
@@ -461,8 +474,12 @@ export default function FullScreenPlayerUI({
           {activeTab === 'queue' && (
             <div className="flex-1 min-h-0 relative p-4 overflow-hidden">
               {queue.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-white/50">
-                  <p>{t('player.queue_is_empty')}</p>
+                <div className="flex flex-col items-center justify-center h-full text-white/50 text-center px-6">
+                  <p>
+                    {role === 'listener'
+                      ? t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')
+                      : t('player.queue_is_empty')}
+                  </p>
                 </div>
               ) : (
                 <SortableContext 
@@ -577,6 +594,7 @@ export default function FullScreenPlayerUI({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -23,7 +23,7 @@ import { SocialPanel, AudioModeToggle, useSocialState } from '../social';
 
 export default function RightSidebar() {
   const { t } = useTranslation();
-  const { queue, currentIndex, playTrack, toggleShuffle, clearQueue, isProcessing, setQueue, setCurrentIndex, roomId, participants } = usePlayerStore(
+  const { queue, currentIndex, playTrack, toggleShuffle, clearQueue, isProcessing, setQueue, setCurrentIndex, roomId, participants, role } = usePlayerStore(
     useShallow((s) => ({
       queue: s.queue,
       currentIndex: s.currentIndex,
@@ -35,6 +35,7 @@ export default function RightSidebar() {
       setCurrentIndex: s.setCurrentIndex,
       roomId: s.roomId,
       participants: s.participants,
+      role: s.role,
     }))
   );
   const { openMenu } = useContextMenuStore();
@@ -494,7 +495,11 @@ export default function RightSidebar() {
               })}
             </SortableContext>
             {queue.length === 0 && !isSmall && (
-              <div className="text-center mt-10 text-secondary text-sm">{t('player.queue_is_empty')}</div>
+              <div className="text-center mt-10 px-4 text-secondary text-sm">
+                {role === 'listener'
+                  ? t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')
+                  : t('player.queue_is_empty')}
+              </div>
             )}
           </div>
         )}

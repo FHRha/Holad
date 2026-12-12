@@ -429,7 +429,24 @@ export default function MobilePlayerUI({ onClose }: { onClose: () => void }) {
     return 'MP3 • 192 kbps';
   }, [currentTrack]);
 
-  if (!currentTrack) return null;
+  if (!currentTrack) {
+    if (role === 'listener') {
+      return (
+        <div className="fixed inset-0 h-[100dvh] w-full bg-background flex flex-col items-center justify-center text-foreground overflow-hidden z-[100] pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)] px-6 text-center">
+          <div className="w-16 h-16 rounded-full bg-primary/15 border border-primary/30 flex items-center justify-center mb-5 text-primary shadow-lg">
+            <Music size={28} />
+          </div>
+          <h2 className="text-lg font-bold text-foreground mb-2">
+            {t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')}
+          </h2>
+          <p className="text-sm text-secondary">
+            {t('player.waiting_track')}
+          </p>
+        </div>
+      );
+    }
+    return null;
+  }
 
   const isLiked = likedTrackIds.includes(currentTrack.id);
 

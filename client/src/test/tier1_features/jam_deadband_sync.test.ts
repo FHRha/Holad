@@ -204,6 +204,27 @@ describe('Jam Deadband Audio Sync & Socket Lifecycle', () => {
     expect(usePlayerStore.getState().initialPosition).toBe(0);
   });
 
+  it('clears listener queue and resets currentIndex when host sends empty queue', () => {
+    usePlayerStore.setState({
+      role: 'listener',
+      queue: [{ id: 'track-1', title: 'Song 1', duration: 180 }] as any,
+      currentIndex: 0,
+      isPlaying: true,
+    });
+
+    (jamSocket as any).applySyncState({
+      currentTime: 0,
+      isPlaying: false,
+      currentIndex: -1,
+      queue: [],
+    });
+
+    expect(usePlayerStore.getState().queue).toEqual([]);
+    expect(usePlayerStore.getState().currentIndex).toBe(-1);
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    expect(mockPause).toHaveBeenCalled();
+  });
+
   it('auto-reconnects holadStore and jamSocket on window visibility restore', () => {
     const refreshSpy = vi.fn();
     useAuthStore.setState({ isAuthenticated: true });

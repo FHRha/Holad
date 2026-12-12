@@ -1,11 +1,27 @@
 import type { AudioState, IAudioCore } from './types';
 import { isLocalMediaUrl } from './AudioDeck';
 
+type MobileAudioEvent = 'timeupdate' | 'statechange' | 'ended' | 'durationchange' | 'error';
+type MobileAudioListener = (...args: any[]) => void;
+
+const DOM_EVENT_MAP: ReadonlyArray<{ domEvent: string; coreEvent: MobileAudioEvent }> = [
+    { domEvent: 'timeupdate', coreEvent: 'timeupdate' },
+    { domEvent: 'play', coreEvent: 'statechange' },
+    { domEvent: 'pause', coreEvent: 'statechange' },
+    { domEvent: 'waiting', coreEvent: 'statechange' },
+    { domEvent: 'canplay', coreEvent: 'statechange' },
+    { domEvent: 'ended', coreEvent: 'ended' },
+    { domEvent: 'durationchange', coreEvent: 'durationchange' },
+    { domEvent: 'error', coreEvent: 'error' },
+];
+
 export class MobileAudioCore implements IAudioCore {
     private audioElement: HTMLAudioElement;
     private secondaryElement: HTMLAudioElement;
     private currentState: AudioState = 'idle';
     private crossfadeInterval: any = null;
+    private listeners = new Map<MobileAudioEvent, Set<MobileAudioListener>>();
+    private boundDomListeners: Array<{ element: HTMLAudioElement; domEvent: string; handler: EventListener }> = [];
     
     private audioCtx: AudioContext | null = null;
     private primaryGain: GainNode | null = null;
@@ -50,8 +66,9 @@ export class MobileAudioCore implements IAudioCore {
 
         // Events will be handled by UnifiedAudioEngine
         
-        const handleError = (el: HTMLAudioElement) => {
-            if (el.getAttribute('crossorigin') === 'anonymous') {
+        const handleError: EventListener = (event: Event) => {
+            const el = event.currentTarget as HTMLAudioElement | null;
+            if (el && el.getAttribute('crossorigin') === 'anonymous') {
                 console.warn('MobileAudioCore: Error with crossOrigin anonymous, falling back');
                 el.removeAttribute('crossorigin');
                 el.crossOrigin = null;
@@ -62,8 +79,26 @@ export class MobileAudioCore implements IAudioCore {
             }
         };
 
-        this.audioElement.addEventListener('error', () => handleError(this.audioElement));
-        this.secondaryElement.addEventListener('error', () => handleError(this.secondaryElement));
+        this.attachDomListener(this.audioElement, 'error', handleError);
+        this.attachDomListener(this.secondaryElement, 'error', handleError);
+
+        for (const { domEvent, coreEvent } of DOM_EVENT_MAP) {
+            const handler: EventListener = (event: Event) => {
+                if (event.currentTarget !== this.audioElement) return;
+                const eventListeners = this.listeners.get(coreEvent);
+                if (!eventListeners || eventListeners.size === 0) return;
+                for (const listener of Array.from(eventListeners)) {
+                    listener(event);
+                }
+            };
+            this.attachDomListener(this.audioElement, domEvent, handler);
+            this.attachDomListener(this.secondaryElement, domEvent, handler);
+        }
+    }
+
+    private attachDomListener(element: HTMLAudioElement, domEvent: string, handler: EventListener): void {
+        element.addEventListener(domEvent, handler);
+        this.boundDomListeners.push({ element, domEvent, handler });
     }
 
     async play(url: string, position: number = 0): Promise<void> {
@@ -250,42 +285,31 @@ export class MobileAudioCore implements IAudioCore {
     }
     getState(): AudioState { return this.currentState; }
 
-    on(event: 'timeupdate' | 'statechange' | 'ended' | 'durationchange' | 'error', listener: (...args: any[]) => void): void {
-        if (event === 'timeupdate') {
-            this.audioElement.addEventListener('timeupdate', listener);
-        } else if (event === 'statechange') {
-            this.audioElement.addEventListener('play', listener);
-            this.audioElement.addEventListener('pause', listener);
-            this.audioElement.addEventListener('waiting', listener);
-            this.audioElement.addEventListener('canplay', listener);
-        } else if (event === 'ended') {
-            this.audioElement.addEventListener('ended', listener);
-        } else if (event === 'durationchange') {
-            this.audioElement.addEventListener('durationchange', listener);
-        } else if (event === 'error') {
-            this.audioElement.addEventListener('error', listener);
+    on(event: MobileAudioEvent, listener: MobileAudioListener): void {
+        let set = this.listeners.get(event);
+        if (!set) {
+            set = new Set();
+            this.listeners.set(event, set);
         }
+        set.add(listener);
     }
 
-    off(event: 'timeupdate' | 'statechange' | 'ended' | 'durationchange' | 'error', listener: (...args: any[]) => void): void {
-        if (event === 'timeupdate') {
-            this.audioElement.removeEventListener('timeupdate', listener);
-        } else if (event === 'statechange') {
-            this.audioElement.removeEventListener('play', listener);
-            this.audioElement.removeEventListener('pause', listener);
-            this.audioElement.removeEventListener('waiting', listener);
-            this.audioElement.removeEventListener('canplay', listener);
-        } else if (event === 'ended') {
-            this.audioElement.removeEventListener('ended', listener);
-        } else if (event === 'durationchange') {
-            this.audioElement.removeEventListener('durationchange', listener);
-        } else if (event === 'error') {
-            this.audioElement.removeEventListener('error', listener);
+    off(event: MobileAudioEvent, listener: MobileAudioListener): void {
+        const set = this.listeners.get(event);
+        if (!set) return;
+        set.delete(listener);
+        if (set.size === 0) {
+            this.listeners.delete(event);
         }
     }
     
     destroy(): void {
         if (this.crossfadeInterval) clearInterval(this.crossfadeInterval);
+        for (const { element, domEvent, handler } of this.boundDomListeners) {
+            element.removeEventListener(domEvent, handler);
+        }
+        this.boundDomListeners = [];
+        this.listeners.clear();
         this.audioElement.pause();
         this.secondaryElement.pause();
         this.audioElement.src = '';

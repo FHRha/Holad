@@ -1,4 +1,5 @@
 import { db, type SqliteDatabase } from './connection.js';
+import { migrateEncryptionKeyIfNeeded } from './crypto.js';
 import {
   clampDuration,
   clampPlayedAt,
@@ -422,8 +423,47 @@ export function initSchema(database: SqliteDatabase = db): void {
     console.error('Failed to migrate integrations table columns:', err);
   }
 
+  // Clean up any orphaned child rows from before PRAGMA foreign_keys = ON
+  cleanupOrphanedRows(database);
+
   // One-time migration from history table to stats_daily & stats_plays
   migrateStatsV1(database);
+}
+
+function cleanupOrphanedRows(database: SqliteDatabase): void {
+  const runCleanup = database.transaction(() => {
+    database.exec(`
+      DELETE FROM friends
+      WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = friends.user_id)
+         OR NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = friends.friend_id);
+
+      DELETE FROM preferences
+      WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = preferences.user_id);
+
+      DELETE FROM playback_state
+      WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = playback_state.user_id);
+
+      DELETE FROM exclusions
+      WHERE user_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = exclusions.user_id);
+
+      DELETE FROM history
+      WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = history.user_id);
+
+      DELETE FROM playlists
+      WHERE user_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = playlists.user_id);
+
+      DELETE FROM playlist_tracks
+      WHERE playlist_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM playlists p WHERE p.id = playlist_tracks.playlist_id);
+
+      DELETE FROM integrations
+      WHERE user_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.user_id = integrations.user_id);
+    `);
+  });
+  runCleanup();
 }
 
 export function migrateStatsV1(database: SqliteDatabase = db): void {
@@ -507,3 +547,4 @@ export function migrateStatsV1(database: SqliteDatabase = db): void {
 
 // Automatically init schema when this module is loaded
 initSchema(db);
+migrateEncryptionKeyIfNeeded(db);

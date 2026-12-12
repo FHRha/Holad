@@ -76,11 +76,52 @@ export default function MobileJamPlayerUI({ onClose }: { onClose: () => void }) 
     setIsPlaying(!isPlaying);
   };
 
-  if (!currentTrack) return null;
-
-
   const showMinimizeButton = role !== 'listener' && !isStandalone;
   const showSessionButton = !isStandalone;
+
+  if (!currentTrack) {
+    if (role === 'listener') {
+      return (
+        <div className="fixed inset-0 h-[100dvh] w-full bg-background flex flex-col text-foreground overflow-hidden z-[100] pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)]">
+          <div className="relative z-10 flex items-center justify-between px-4 pt-[calc(1rem+var(--safe-area-inset-top))] pb-4 w-full">
+            <div className="w-11" />
+            <span className="text-foreground font-bold text-sm tracking-wider">
+              {t('common.jam_session')}
+            </span>
+            {showSessionButton ? (
+              <button
+                onClick={() => setShowSessionMenu(true)}
+                className="p-2 text-secondary hover:bg-foreground/10 rounded-full transition-colors active:scale-95"
+              >
+                <Users size={24} />
+              </button>
+            ) : (
+              <div className="w-10" />
+            )}
+          </div>
+          <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+            <div className="w-16 h-16 rounded-full bg-primary/15 border border-primary/30 flex items-center justify-center mb-5 text-primary shadow-lg">
+              <Music size={28} />
+            </div>
+            <h2 className="text-lg font-bold text-foreground mb-2">
+              {t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')}
+            </h2>
+            <p className="text-sm text-secondary">
+              {t('player.waiting_track')}
+            </p>
+          </div>
+          {showSessionMenu && (
+            <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowSessionMenu(false)}>
+              <div className="bg-card border border-border rounded-2xl p-4 w-full max-w-sm shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                <JamSessionControl hideCreate={true} />
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+    return null;
+  }
 
   return (
     <div className="fixed inset-0 h-[100dvh] w-full bg-background flex flex-col text-foreground overflow-hidden z-[100] pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)] animate-in slide-in-from-bottom-full fade-in-0 duration-300">

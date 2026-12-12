@@ -69,8 +69,12 @@ export default function MobileQueueTab() {
       </div>
 
       {queue.length === 0 ? (
-        <div className="flex flex-col items-center justify-center flex-1 text-secondary">
-          <p>{t('player.queue_is_empty')}</p>
+        <div className="flex flex-col items-center justify-center flex-1 text-secondary text-center px-6">
+          <p>
+            {role === 'listener'
+              ? t('jam.host_select_track', 'Хост должен выбрать трек для прослушивания')
+              : t('player.queue_is_empty')}
+          </p>
         </div>
       ) : (
         <div className="flex-1 min-h-0 w-full overflow-hidden">

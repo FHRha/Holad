@@ -44,3 +44,4 @@ export const DB_PATH = resolveDbPath();
 export const db: SqliteDatabase = new Database(DB_PATH);
 
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');

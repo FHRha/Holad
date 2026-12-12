@@ -28,7 +28,8 @@ export default function ArtistView() {
     tracksLoading,
     handlePlayArtist,
     handleShuffleArtist,
-    handlePlaySong
+    handlePlaySong,
+    handlePlayRadio
   } = useArtistData(id);
 
   if (loading) {
@@ -163,7 +164,7 @@ export default function ArtistView() {
           <Shuffle size={24} />
         </button>
         <button
-          onClick={handleShuffleArtist /* fallback, will be updated by other agents */}
+          onClick={handlePlayRadio}
           className="bg-foreground/10 hover:bg-foreground/20 text-foreground font-medium py-3 px-6 rounded-full flex items-center gap-2 transition-colors ml-2"
         >
           <Radio size={20} />

@@ -63,7 +63,7 @@ test.describe('Jam Session tests', () => {
 
     let roomId = null;
     await expect(async () => {
-      roomId = await hostPage.evaluate(() => localStorage.getItem('jam_session_id'));
+      roomId = await hostPage.evaluate(() => sessionStorage.getItem('jam_session_id'));
       expect(roomId).toBeTruthy();
     }).toPass({ timeout: 10000 });
 

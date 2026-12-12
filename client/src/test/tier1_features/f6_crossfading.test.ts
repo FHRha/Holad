@@ -89,4 +89,53 @@ describe('Tier 1 - F6: Equal-Power Crossfading', () => {
     mobileCore.destroy();
     expect(mobileCore.getCurrentTime()).toBe(0);
   });
+
+  it('F6-7: MobileAudioCore preserves on/off listeners across multiple crossfadeTo swaps and cleans up on destroy', async () => {
+    const mobileCore = new MobileAudioCore();
+    const endedSpy = vi.fn();
+    const stateSpy = vi.fn();
+    mobileCore.on('ended', endedSpy);
+    mobileCore.on('statechange', stateSpy);
+
+    await mobileCore.play('http://localhost:4000/stream/song1', 0);
+    const firstPrimary = (mobileCore as any).audioElement as HTMLAudioElement;
+    const firstSecondary = (mobileCore as any).secondaryElement as HTMLAudioElement;
+
+    // Events on secondary element must be ignored
+    firstSecondary.dispatchEvent(new Event('ended'));
+    expect(endedSpy).not.toHaveBeenCalled();
+
+    // Events on primary element must fire
+    firstPrimary.dispatchEvent(new Event('ended'));
+    expect(endedSpy).toHaveBeenCalledTimes(1);
+
+    // Crossfade 1: swaps primary and secondary
+    await mobileCore.crossfadeTo('http://localhost:4000/stream/song2', 1, 0);
+    vi.advanceTimersByTime(1000);
+
+    // Now firstSecondary is primary, firstPrimary is secondary
+    firstPrimary.dispatchEvent(new Event('ended'));
+    expect(endedSpy).toHaveBeenCalledTimes(1); // old primary ignored
+    firstSecondary.dispatchEvent(new Event('ended'));
+    expect(endedSpy).toHaveBeenCalledTimes(2); // new primary fires!
+
+    // Crossfade 2: swaps back
+    await mobileCore.crossfadeTo('http://localhost:4000/stream/song3', 1, 0);
+    vi.advanceTimersByTime(1000);
+
+    const stateCallsBefore = stateSpy.mock.calls.length;
+    firstPrimary.dispatchEvent(new Event('play'));
+    expect(stateSpy).toHaveBeenCalledTimes(stateCallsBefore + 1);
+
+    // off() removes listener cleanly after swaps
+    mobileCore.off('ended', endedSpy);
+    firstPrimary.dispatchEvent(new Event('ended'));
+    expect(endedSpy).toHaveBeenCalledTimes(2);
+
+    // destroy() clears all listeners
+    mobileCore.destroy();
+    const stateCallsAfterDestroy = stateSpy.mock.calls.length;
+    firstPrimary.dispatchEvent(new Event('play'));
+    expect(stateSpy).toHaveBeenCalledTimes(stateCallsAfterDestroy);
+  });
 });

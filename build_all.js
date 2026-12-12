@@ -537,10 +537,6 @@ async function main() {
 # NAVIDROME_ACCOUNTS='[{"url":"https://your-navidrome.com","user":"admin","token":"...","salt":"..."}]'
 `);
 
-    if (fs.existsSync(path.join(ROOT_DIR, 'holad_cli.sh'))) {
-      fs.copyFileSync(path.join(ROOT_DIR, 'holad_cli.sh'), path.join(RELEASE_DIR, 'holad_cli.sh'));
-    }
-
     // Startup scripts
     fs.writeFileSync(path.join(RELEASE_DIR, 'start.bat'), `@echo off
 cd /d "%~dp0server"
@@ -605,7 +601,43 @@ node dist/index.js
     await Promise.all(nativePrepTasks);
   }
 
-  // 3. Build Tauri Desktop Apps and Tauri Android App in parallel
+  // 3. Check for stale Cargo target artifacts sequentially BEFORE parallel native builds
+  if (!skipTauri) {
+    const env = getEnv();
+    const cargoOk = await checkCommand('cargo --version', env);
+    if (cargoOk) {
+      const tauriTargetDir = path.join(ROOT_DIR, 'Tauri', 'src-tauri', 'target');
+      if (fs.existsSync(tauriTargetDir)) {
+        try {
+          const buildDir = path.join(tauriTargetDir, 'release', 'build');
+          if (fs.existsSync(buildDir)) {
+            const dirs = fs.readdirSync(buildDir);
+            let needsClean = false;
+            for (const d of dirs) {
+              const dPath = path.join(buildDir, d);
+              if (fs.statSync(dPath).isDirectory()) {
+                const depFiles = fs.readdirSync(dPath).filter(f => f.endsWith('.d'));
+                for (const df of depFiles) {
+                  const content = fs.readFileSync(path.join(dPath, df), 'utf8');
+                  if (content.includes(':\\') && !content.toLowerCase().includes(ROOT_DIR.toLowerCase())) {
+                    needsClean = true;
+                    break;
+                  }
+                }
+              }
+              if (needsClean) break;
+            }
+            if (needsClean) {
+              console.log('[Tauri] Stale Cargo target artifacts from previous drive/folder detected. Running cargo clean...');
+              await runCommand('Cargo Clean', 'cargo clean', path.join(ROOT_DIR, 'Tauri', 'src-tauri'), env);
+            }
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
+  // 4. Build Tauri Desktop Apps and Tauri Android App in parallel
   const nativeTasks = [];
 
   if (!skipTauri) {
@@ -620,34 +652,6 @@ node dist/index.js
 
       console.log("\n--- Scheduling Tauri Build (Desktop App) ---");
       try {
-        const tauriTargetDir = path.join(ROOT_DIR, 'Tauri', 'src-tauri', 'target');
-        if (fs.existsSync(tauriTargetDir)) {
-          try {
-            const buildDir = path.join(tauriTargetDir, 'release', 'build');
-            if (fs.existsSync(buildDir)) {
-              const dirs = fs.readdirSync(buildDir);
-              let needsClean = false;
-              for (const d of dirs) {
-                const dPath = path.join(buildDir, d);
-                if (fs.statSync(dPath).isDirectory()) {
-                  const depFiles = fs.readdirSync(dPath).filter(f => f.endsWith('.d'));
-                  for (const df of depFiles) {
-                    const content = fs.readFileSync(path.join(dPath, df), 'utf8');
-                    if (content.includes(':\\') && !content.toLowerCase().includes(ROOT_DIR.toLowerCase())) {
-                      needsClean = true;
-                      break;
-                    }
-                  }
-                }
-                if (needsClean) break;
-              }
-              if (needsClean) {
-                console.log('[Tauri] Stale Cargo target artifacts from previous drive/folder detected. Running cargo clean...');
-                await runCommand('Cargo Clean', 'cargo clean', path.join(ROOT_DIR, 'Tauri', 'src-tauri'), env);
-              }
-            }
-          } catch (e) {}
-        }
 
         await ensureDependencies('Tauri CLI Install', path.join(ROOT_DIR, 'Tauri'));
         const tauriCli = `${pnpmCmd} exec tauri`;
@@ -871,15 +875,16 @@ node dist/index.js
 
           // 2. Build Rust native library (aarch64-linux-android) and copy to jniLibs
           const tauriRustDir = path.join(ROOT_DIR, 'Tauri', 'src-tauri');
+          const androidTargetDir = path.join(tauriRustDir, 'target-android');
           const jniOutDir = path.join(tauriAndroidDir, 'app', 'src', 'main', 'jniLibs');
           await runCommand(
             'Android Rust Native Build',
             'cargo build --release --target aarch64-linux-android --features custom-protocol',
             tauriRustDir,
-            env
+            { CARGO_TARGET_DIR: androidTargetDir }
           );
 
-          const builtSo = path.join(tauriRustDir, 'target', 'aarch64-linux-android', 'release', 'libholad_lib.so');
+          const builtSo = path.join(androidTargetDir, 'aarch64-linux-android', 'release', 'libholad_lib.so');
           const jniLibsDir = path.join(jniOutDir, 'arm64-v8a');
           if (!fs.existsSync(builtSo)) {
             throw new Error(`Built native library not found at ${builtSo}`);
