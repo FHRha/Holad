@@ -82,6 +82,8 @@ struct ActiveTrackSource {
 struct ActiveCrossfade {
     cancel: Arc<AtomicBool>,
     outgoing_player: Option<Arc<Player>>,
+    outgoing_url: Option<String>,
+    outgoing_input: Option<MediaInput>,
     outgoing_source_cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -355,8 +357,20 @@ impl AudioPlayer {
             if let Some(old_player) = cf.outgoing_player {
                 old_player.stop();
             }
-            if let Some(src_cancel) = cf.outgoing_source_cancel {
-                src_cancel.store(true, Ordering::Release);
+            if let (Some(src_cancel), Some(out_input)) =
+                (cf.outgoing_source_cancel, cf.outgoing_input)
+            {
+                let already_complete = match &out_input {
+                    MediaInput::Local { .. } => true,
+                    MediaInput::Progressive(stream) => stream.is_finished_ok(),
+                };
+                if !already_complete {
+                    src_cancel.store(true, Ordering::Release);
+                    out_input.cancel();
+                    if let Some(ref url) = cf.outgoing_url {
+                        self.stream_cache.lock().unwrap().remove(url);
+                    }
+                }
             }
             let target_vol = self.meta.lock().map(|m| m.volume).unwrap_or(1.0);
             if let Ok(player_guard) = self.player.lock() {
@@ -367,6 +381,23 @@ impl AudioPlayer {
         }
         if let Ok(mut meta) = self.meta.lock() {
             meta.is_crossfading = false;
+        }
+    }
+
+    fn cancel_track_source_if_incomplete(
+        &self,
+        url: &str,
+        input: &MediaInput,
+        cancel: &Arc<AtomicBool>,
+    ) {
+        let already_complete = match input {
+            MediaInput::Local { .. } => true,
+            MediaInput::Progressive(stream) => stream.is_finished_ok(),
+        };
+        if !already_complete {
+            cancel.store(true, Ordering::Release);
+            input.cancel();
+            self.stream_cache.lock().unwrap().remove(url);
         }
     }
 
@@ -489,7 +520,11 @@ impl AudioPlayer {
         {
             let mut active = self.active_source.lock().unwrap();
             if let Some(old_src) = active.take() {
-                Self::cancel_source_if_incomplete(&old_src);
+                self.cancel_track_source_if_incomplete(
+                    &old_src.url,
+                    &old_src.input,
+                    &old_src.cancel,
+                );
             }
         }
 
@@ -507,8 +542,7 @@ impl AudioPlayer {
             self.acquire_media_input(path_or_url, current_gen, Arc::clone(&self.meta))?;
 
         if self.meta.lock().unwrap().generation != current_gen {
-            cancel.store(true, Ordering::Release);
-            input.cancel();
+            self.cancel_track_source_if_incomplete(path_or_url, &input, &cancel);
             return Ok(self.get_state());
         }
 
@@ -567,8 +601,7 @@ impl AudioPlayer {
 
         if aborted {
             new_player_arc.stop();
-            cancel.store(true, Ordering::Release);
-            input.cancel();
+            self.cancel_track_source_if_incomplete(path_or_url, &input, &cancel);
             return Ok(self.get_state());
         }
 
@@ -740,8 +773,7 @@ impl AudioPlayer {
         };
 
         if self.meta.lock().unwrap().generation != current_gen {
-            cancel.store(true, Ordering::Release);
-            input.cancel();
+            self.cancel_track_source_if_incomplete(path_or_url, &input, &cancel);
             return Ok(self.get_state());
         }
 
@@ -814,8 +846,7 @@ impl AudioPlayer {
 
         if aborted {
             new_player_arc.stop();
-            cancel.store(true, Ordering::Release);
-            input.cancel();
+            self.cancel_track_source_if_incomplete(path_or_url, &input, &cancel);
             return Ok(self.get_state());
         }
 
@@ -836,7 +867,11 @@ impl AudioPlayer {
                 old.stop();
             }
             if let Some(old_src) = old_source_opt {
-                Self::cancel_source_if_incomplete(&old_src);
+                self.cancel_track_source_if_incomplete(
+                    &old_src.url,
+                    &old_src.input,
+                    &old_src.cancel,
+                );
             }
             return Ok(self.get_state());
         }
@@ -847,6 +882,10 @@ impl AudioPlayer {
             *active_cf = Some(ActiveCrossfade {
                 cancel: Arc::clone(&cf_cancel),
                 outgoing_player: old_player_opt.clone(),
+                outgoing_url: old_source_opt.as_ref().map(|s| s.url.clone()),
+                outgoing_input: old_source_opt
+                    .as_ref()
+                    .and_then(|s| s.input.clone_handle().ok()),
                 outgoing_source_cancel: old_source_opt.as_ref().map(|s| Arc::clone(&s.cancel)),
             });
         }
@@ -1011,7 +1050,11 @@ impl AudioPlayer {
         {
             let mut active = self.active_source.lock().unwrap();
             if let Some(old_src) = active.take() {
-                Self::cancel_source_if_incomplete(&old_src);
+                self.cancel_track_source_if_incomplete(
+                    &old_src.url,
+                    &old_src.input,
+                    &old_src.cancel,
+                );
             }
         }
         {
@@ -1086,8 +1129,7 @@ impl AudioPlayer {
             let (input, dur, cancel) =
                 self.acquire_media_input(url, seek_gen, Arc::clone(&self.meta))?;
             if self.meta.lock().unwrap().generation != seek_gen {
-                cancel.store(true, Ordering::Release);
-                input.cancel();
+                self.cancel_track_source_if_incomplete(url, &input, &cancel);
                 return Ok(());
             }
             let h = input
@@ -1708,6 +1750,8 @@ mod tests {
             *player.active_crossfade.lock().unwrap() = Some(ActiveCrossfade {
                 cancel: Arc::clone(&cf_cancel),
                 outgoing_player: None,
+                outgoing_url: None,
+                outgoing_input: None,
                 outgoing_source_cancel: None,
             });
         }

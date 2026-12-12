@@ -201,6 +201,7 @@ export const createQueueSlice: StateCreator<
       queue: filtered,
       originalQueue: filtered,
       currentIndex: newIndex,
+      initialPosition: 0,
       isShuffle: false,
       playbackUpdatedAt: now,
       queueVersion: newVersion,
@@ -350,6 +351,7 @@ export const createQueueSlice: StateCreator<
     const newVersion = `${now}-${Math.random().toString(36).substring(2, 7)}`;
 
     set((state) => {
+      const removedTrack = state.queue[index];
       const newQueue = [...state.queue];
       newQueue.splice(index, 1);
       const newIndex = state.currentIndex === index 
@@ -357,10 +359,23 @@ export const createQueueSlice: StateCreator<
         : state.currentIndex > index 
           ? state.currentIndex - 1 
           : state.currentIndex;
+      let newOriginalQueue = state.originalQueue;
+      if (state.isShuffle) {
+        if (removedTrack) {
+          const origIdx = state.originalQueue.findIndex(t => t.id === removedTrack.id);
+          if (origIdx !== -1) {
+            newOriginalQueue = [...state.originalQueue];
+            newOriginalQueue.splice(origIdx, 1);
+          }
+        }
+      } else {
+        newOriginalQueue = newQueue;
+      }
       const hasActiveOfflinePlayback = checkAndMarkOffline(state);
       syncQueueToServer(newQueue, newIndex, newVersion, now, { ...state, queue: newQueue, currentIndex: newIndex });
       return {
         queue: newQueue,
+        originalQueue: newOriginalQueue,
         currentIndex: newIndex,
         playbackUpdatedAt: now,
         queueVersion: newVersion,

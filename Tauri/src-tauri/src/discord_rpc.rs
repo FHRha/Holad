@@ -193,18 +193,65 @@ fn connect_ipc() -> std::io::Result<IpcStream> {
     ))
 }
 
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast())
+}
+
 fn is_public_http_url(url: &str) -> bool {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return false;
     }
-    let lower = url.to_lowercase();
-    !(lower.contains("localhost")
-        || lower.contains("127.0.0.1")
-        || lower.contains("::1")
-        || lower.contains("192.168.")
-        || lower.contains("10.")
-        || lower.contains(".local")
-        || lower.contains(".lan"))
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, h)| h);
+
+    let raw_host = if let Some(after_bracket) = host_port.strip_prefix('[') {
+        let Some((ipv6_host, _)) = after_bracket.split_once(']') else {
+            return false;
+        };
+        ipv6_host
+    } else {
+        host_port.split_once(':').map_or(host_port, |(h, _)| h)
+    };
+
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".lan")
+    {
+        return false;
+    }
+
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return is_public_ipv4(ip);
+    }
+
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        if let Some(v4) = ip.to_ipv4_mapped() {
+            return is_public_ipv4(v4);
+        }
+        let first_seg = ip.segments()[0];
+        let is_ula = (first_seg & 0xfe00) == 0xfc00;
+        let is_link_local = (first_seg & 0xffc0) == 0xfe80;
+        return !(ip.is_loopback() || ip.is_unspecified() || is_ula || is_link_local);
+    }
+
+    true
 }
 
 fn send_frame<W: Write>(writer: &mut W, opcode: u32, payload: &str) -> std::io::Result<()> {
@@ -411,5 +458,38 @@ fn worker_loop(rx: Receiver<RpcCommand>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_http_url;
+
+    #[test]
+    fn test_is_public_http_url_checks_host_only() {
+        // Public URLs whose path/query contain substrings like "10.", ".local", or "localhost"
+        assert!(is_public_http_url("https://cdn.example.com/track10.jpg"));
+        assert!(is_public_http_url(
+            "https://cdn.example.com/v10.0/cover.local.png?ref=localhost&ip=192.168.1.1"
+        ));
+        assert!(is_public_http_url("http://172.32.0.1/cover.png"));
+        assert!(is_public_http_url("https://8.8.8.8:8443/art.jpg"));
+
+        // Non-HTTP(S) schemes
+        assert!(!is_public_http_url("file:///C:/cover.png"));
+        assert!(!is_public_http_url("asset://localhost/cover.png"));
+
+        // Private / local hosts
+        assert!(!is_public_http_url("http://localhost:3000/cover.jpg"));
+        assert!(!is_public_http_url("https://sub.localhost/cover.jpg"));
+        assert!(!is_public_http_url("http://nas.local/cover.jpg"));
+        assert!(!is_public_http_url("http://server.lan/cover.jpg"));
+        assert!(!is_public_http_url("http://127.0.0.1:8080/cover.jpg"));
+        assert!(!is_public_http_url("http://10.0.0.5/cover.jpg"));
+        assert!(!is_public_http_url("http://192.168.1.100/cover.jpg"));
+        assert!(!is_public_http_url("http://172.16.0.1/cover.jpg"));
+        assert!(!is_public_http_url("http://172.31.255.254/cover.jpg"));
+        assert!(!is_public_http_url("http://169.254.169.254/cover.jpg"));
+        assert!(!is_public_http_url("http://[::1]:8080/cover.jpg"));
     }
 }

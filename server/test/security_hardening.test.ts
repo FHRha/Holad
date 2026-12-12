@@ -865,4 +865,66 @@ describe('Security Hardening & Vulnerability Remediation Tests', () => {
       expect(database.clampDuration(123.6)).toBe(124);
     });
   });
+
+  describe('7. Wave 3 Hardening (decodeURIComponent 401, save-credentials timeout, Socket.IO CORS Host)', () => {
+    it('returns 401 instead of 500 when validateRestAuth receives malformed percent-encoding', async () => {
+      const res = await request(app)
+        .get('/api/holad/history/bad_user')
+        .set('x-user', '%E0%A4%A')
+        .set('x-token', 'tok')
+        .set('x-salt', 'salt')
+        .set('x-url', 'http://localhost:4533');
+
+      expect(res.status).toBe(401);
+    });
+
+    it('passes AbortSignal.timeout to fetch in /api/save-credentials', async () => {
+      const savedAccounts = [...navidromeAccounts];
+      navidromeAccounts.length = 0;
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input: any, init?: any) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        return new Response(
+          JSON.stringify({ 'subsonic-response': { status: 'ok', version: '1.16.1' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      });
+
+      try {
+        const res = await request(app)
+          .post('/api/save-credentials')
+          .send({
+            url: 'http://127.0.0.1:4533',
+            username: 'timeout_test_user',
+            token: 'abc',
+            salt: 'xyz',
+          });
+        expect(res.status).toBe(200);
+        expect(fetchSpy).toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+        database.deleteUserData('timeout_test_user');
+        navidromeAccounts.length = 0;
+        navidromeAccounts.push(...savedAccounts);
+      }
+    });
+
+    it('aligns Socket.IO cors with allowRequest using Host header', async () => {
+      const allowedRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling')
+        .set('Host', 'lan-holad.local:3001')
+        .set('Origin', 'http://lan-holad.local:3001');
+
+      expect(allowedRes.status).toBe(200);
+      expect(allowedRes.headers['access-control-allow-origin']).toBe('http://lan-holad.local:3001');
+
+      const blockedRes = await request(httpServer)
+        .get('/socket.io/?EIO=4&transport=polling')
+        .set('Host', 'lan-holad.local:3001')
+        .set('Origin', 'http://evil.example.com');
+
+      expect(blockedRes.status).toBe(403);
+      expect(blockedRes.headers['access-control-allow-origin']).toBeUndefined();
+    });
+  });
 });

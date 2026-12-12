@@ -699,7 +699,7 @@ export class TauriAudioBackend implements IAudioEngine {
         if (sStore.preloadMode === 'disabled') return false;
         if (sStore.preloadMode === 'wifi_only' && typeof navigator !== 'undefined' && (navigator as any).connection) {
             const conn = (navigator as any).connection;
-            if (conn.type === 'cellular' || conn.saveData) return false;
+            if (conn.type === 'cellular' || ['slow-2g', '2g', '3g', '4g'].includes(conn.effectiveType) || conn.saveData) return false;
         }
         return true;
     }

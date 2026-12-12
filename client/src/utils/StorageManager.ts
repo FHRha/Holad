@@ -309,9 +309,10 @@ export class StorageManager {
           await mkdir(baseDir, { recursive: true });
         }
 
-        const filePath = await join(baseDir, fileName);
+        const safeFileName = sanitizeFileName(fileName);
+        const filePath = await join(baseDir, safeFileName);
         await writeFile(filePath, uint8Array);
-        console.log(`Track ${fileName} saved successfully at ${filePath}`);
+        console.log(`Track ${safeFileName} saved successfully at ${filePath}`);
         return filePath;
       } catch (err) {
         console.error('Error saving track via Tauri:', err);

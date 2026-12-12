@@ -215,13 +215,16 @@ export async function syncHistoryWithServer(): Promise<void> {
   isSyncing = true;
   try {
     const historyStore = useHistoryStore.getState();
-    const pendingOffline = historyStore.pendingOfflineHistory || [];
+    const pendingOffline = [...(historyStore.pendingOfflineHistory || [])];
 
     if (pendingOffline.length > 0) {
       console.log('[History API] Pushing pending offline tracks to server:', pendingOffline.length);
       const pushed = await pushHistoryBatch(pendingOffline);
       if (pushed) {
-        historyStore.clearPendingOfflineHistory();
+        const latestStore = useHistoryStore.getState();
+        for (const entry of pendingOffline) {
+          latestStore.removePendingOfflineHistory(entry.id, entry.playedAt);
+        }
       }
     }
 

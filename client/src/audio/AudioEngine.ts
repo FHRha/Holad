@@ -392,8 +392,9 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                 this.emit('statechange', 'paused');
                 return;
             }
+            const resumePos = this.getCurrentTime() || this.preparingStartPosition || 0;
             await this.playTrack(this.currentTrack, {
-                startTime: this.preparingStartPosition || 0,
+                startTime: resumePos,
                 immediate: true,
             });
             return;

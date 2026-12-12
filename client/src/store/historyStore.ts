@@ -191,9 +191,11 @@ export function calculateStats(history: PlayHistoryEntry[], fullHistoryForStreak
       let existingKey = '';
       if (entry.albumId) {
          existingKey = Array.from(albumCounts.keys()).find(k => k.startsWith(`${entry.albumId}|||`)) || '';
+      } else {
+         existingKey = Array.from(albumCounts.keys()).find(k => k.startsWith(`|||${entry.album}|||`)) || '';
       }
       if (!existingKey) {
-         existingKey = `${entry.albumId}|||${entry.album}|||${entry.artist}|||${entry.coverArt}`;
+         existingKey = `${entry.albumId || ''}|||${entry.album}|||${entry.artist || ''}|||${entry.coverArt || ''}`;
       }
       albumCounts.set(existingKey, (albumCounts.get(existingKey) || 0) + 1);
     }

@@ -941,4 +941,72 @@ describe('Holad Connect v2 Socket Integration Tests', () => {
     client1.disconnect();
     client2.disconnect();
   });
+
+  it('allows active device updateSnapshot after server-side heartbeat version bump, while still rejecting older versions', () => {
+    const mgr = new ConnectRoomManager();
+    mgr.addDevice('hb_ver_room', { id: 'dev-1', name: 'Dev 1', socketId: 's-1' });
+
+    const init = mgr.updateSnapshot('hb_ver_room', 'dev-1', {
+      trackId: 't-1',
+      positionMs: 1000,
+      isPlaying: true,
+      playbackRate: 1,
+    });
+    expect(init?.updated).toBe(true);
+    const clientKnownVersion = init!.room.snapshot.version; // 2
+
+    // Server-side heartbeat with drift > 1500ms increments snapshot.version to 3
+    const hb = mgr.handleHeartbeat('hb_ver_room', 'dev-1', {
+      positionMs: 6000,
+      isPlaying: true,
+    });
+    expect(hb?.shouldBroadcast).toBe(true);
+    expect(hb?.snapshot.version).toBe(clientKnownVersion + 1);
+
+    // Truly stale version (< clientKnownVersion) must still be rejected
+    const staleRes = mgr.updateSnapshot('hb_ver_room', 'dev-1', {
+      trackId: 't-stale',
+      version: clientKnownVersion - 1,
+    });
+    expect(staleRes?.updated).toBe(false);
+
+    // Legitimate update from active device with its pre-heartbeat version must succeed
+    const okRes = mgr.updateSnapshot('hb_ver_room', 'dev-1', {
+      trackId: 't-2',
+      version: clientKnownVersion,
+    });
+    expect(okRes?.updated).toBe(true);
+    expect(okRes?.room.snapshot.trackId).toBe('t-2');
+    expect(okRes?.room.snapshot.version).toBe(clientKnownVersion + 2);
+  });
+
+  it('compensates positionMs on transferPlayback and setActiveDevice when playing', () => {
+    const mgr = new ConnectRoomManager();
+    mgr.addDevice('xfer_pos_room', { id: 'dev-a', name: 'A', socketId: 's-a' });
+    mgr.addDevice('xfer_pos_room', { id: 'dev-b', name: 'B', socketId: 's-b' });
+
+    mgr.updateSnapshot('xfer_pos_room', 'dev-a', {
+      trackId: 't-1',
+      positionMs: 10000,
+      isPlaying: true,
+      playbackRate: 1.5,
+    });
+
+    const room = mgr.getRoom('xfer_pos_room')!;
+    // Simulate 2000ms elapsed since last snapshot timestamp
+    room.snapshot.timestamp = Date.now() - 2000;
+
+    const transferred = mgr.transferPlayback('xfer_pos_room', 'dev-b');
+    expect(transferred).toBeDefined();
+    // 10000 + ~2000 * 1.5 = ~13000ms
+    expect(transferred!.snapshot.positionMs).toBeGreaterThanOrEqual(12900);
+    expect(transferred!.snapshot.positionMs).toBeLessThan(14000);
+
+    // Also verify setActiveDevice when device is not in room.devices
+    transferred!.snapshot.timestamp = Date.now() - 1000;
+    const prevPos = transferred!.snapshot.positionMs;
+    const setRes = mgr.setActiveDevice('xfer_pos_room', 'dev-c');
+    expect(setRes).toBeDefined();
+    expect(setRes!.snapshot.positionMs).toBeGreaterThanOrEqual(prevPos + 1400);
+  });
 });

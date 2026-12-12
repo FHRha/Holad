@@ -4,9 +4,11 @@ use tauri::{AppHandle, Manager, Window, Emitter};
 #[cfg(target_os = "windows")]
 use windows::core::w;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, S_FALSE, S_OK, WPARAM};
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{
     DefSubclassProc, ITaskbarList3, SetWindowSubclass, TaskbarList,
@@ -35,6 +37,32 @@ const ICO_PREV: &[u8] = include_bytes!("../icons/taskbar/PREV_THUMB.ico");
 const ICO_PLAY: &[u8] = include_bytes!("../icons/taskbar/PLAY_THUMB.ico");
 const ICO_PAUSE: &[u8] = include_bytes!("../icons/taskbar/PAUSE_THUMB.ico");
 const ICO_NEXT: &[u8] = include_bytes!("../icons/taskbar/NEXT_THUMB.ico");
+
+#[cfg(target_os = "windows")]
+struct ComApartmentGuard {
+    should_uninit: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComApartmentGuard {
+    unsafe fn init() -> Self {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        Self {
+            should_uninit: hr == S_OK || hr == S_FALSE,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 pub fn ensure_taskbar_icons() -> PathBuf {
@@ -118,6 +146,7 @@ pub fn update_taskbar_state(window: tauri::Window, is_playing: bool) {
             unsafe {
                 if let Ok(hwnd_raw) = window_clone.hwnd() {
                     let hwnd = HWND(hwnd_raw.0 as _);
+                    let _com = ComApartmentGuard::init();
                     let taskbar: Result<ITaskbarList3, _> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER);
                     if let Ok(taskbar) = taskbar {
                         let _ = taskbar.HrInit();
@@ -236,6 +265,7 @@ fn encode_wide(s: &str) -> [u16; 260] {
 
 #[cfg(target_os = "windows")]
 pub unsafe fn setup_taskbar_buttons_hwnd(hwnd: HWND) {
+    let _com = ComApartmentGuard::init();
     let taskbar: Result<ITaskbarList3, _> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER);
     if let Ok(taskbar) = taskbar {
         let _ = taskbar.HrInit();

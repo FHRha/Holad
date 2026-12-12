@@ -12,6 +12,7 @@ export class ConnectRoomManager {
   private holadRooms = new Map<string, HoladRoom>();
   private holadGraceTimers = new Map<string, NodeJS.Timeout>();
   private saveDebounceTimers = new Map<string, NodeJS.Timeout>();
+  private lastClientVersion = new Map<string, number>();
 
   constructor(private database?: any) {}
 
@@ -118,6 +119,7 @@ export class ConnectRoomManager {
         leaseExpiresAt: null
       };
       this.holadRooms.set(roomId, room);
+      this.lastClientVersion.set(roomId, snapshot.version);
     }
     return room;
   }
@@ -179,6 +181,7 @@ export class ConnectRoomManager {
 
   public deleteRoom(roomId: string): boolean {
     this.persistPlaybackStateNow(roomId);
+    this.lastClientVersion.delete(roomId);
     return this.holadRooms.delete(roomId);
   }
 
@@ -318,6 +321,31 @@ export class ConnectRoomManager {
     return room;
   }
 
+  private applyActiveDeviceTransfer(roomId: string, room: HoladRoom, deviceId: string): void {
+    const now = Date.now();
+    if (room.snapshot.isPlaying && room.snapshot.timestamp > 0) {
+      const rate = typeof room.snapshot.playbackRate === 'number' && room.snapshot.playbackRate > 0
+        ? room.snapshot.playbackRate
+        : 1;
+      const elapsed = Math.max(0, now - room.snapshot.timestamp);
+      room.snapshot.positionMs += elapsed * rate;
+    }
+
+    room.activeDeviceId = deviceId;
+    room.snapshot.activeDeviceId = deviceId;
+    room.leaseExpiresAt = now + ConnectRoomManager.GRACE_PERIOD_MS;
+    room.snapshot.version++;
+    room.snapshot.timestamp = now;
+    this.lastClientVersion.set(roomId, room.snapshot.version);
+
+    if (room.cachedState) {
+      room.cachedState.activeDeviceId = deviceId;
+      room.cachedState.positionMs = room.snapshot.positionMs;
+      room.cachedState.currentTime = room.snapshot.positionMs / 1000;
+      room.cachedState.version = room.snapshot.version;
+    }
+  }
+
   public transferPlayback(roomId: string, targetDeviceId: string): HoladRoom | undefined {
     const room = this.holadRooms.get(roomId);
     if (!room) return undefined;
@@ -326,16 +354,7 @@ export class ConnectRoomManager {
     if (!targetDevice) return undefined;
 
     this.clearRoomGraceTimers(roomId);
-    room.activeDeviceId = targetDeviceId;
-    room.snapshot.activeDeviceId = targetDeviceId;
-    room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;
-    room.snapshot.version++;
-    room.snapshot.timestamp = Date.now();
-
-    if (room.cachedState) {
-      room.cachedState.activeDeviceId = targetDeviceId;
-      room.cachedState.version = room.snapshot.version;
-    }
+    this.applyActiveDeviceTransfer(roomId, room, targetDeviceId);
 
     this.scheduleSavePlaybackState(roomId);
 
@@ -349,11 +368,7 @@ export class ConnectRoomManager {
     const room = this.holadRooms.get(roomId);
     if (!room) return undefined;
     this.clearRoomGraceTimers(roomId);
-    room.activeDeviceId = deviceId;
-    room.snapshot.activeDeviceId = deviceId;
-    room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;
-    room.snapshot.version++;
-    room.snapshot.timestamp = Date.now();
+    this.applyActiveDeviceTransfer(roomId, room, deviceId);
     this.scheduleSavePlaybackState(roomId);
     return room;
   }
@@ -374,7 +389,8 @@ export class ConnectRoomManager {
     const isActiveInGrace = Boolean(room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId));
     const canClaimExpiredLease = Boolean(room.activeDeviceId && !isActiveOnline && !isActiveInGrace && patch.isPlaying === true);
 
-    if (room.activeDeviceId === deviceId) {
+    const isCurrentActive = room.activeDeviceId === deviceId;
+    if (isCurrentActive) {
       // Authorized active device
     } else if ((!room.activeDeviceId && patch.isPlaying === true) || canClaimExpiredLease) {
       room.activeDeviceId = deviceId;
@@ -384,8 +400,12 @@ export class ConnectRoomManager {
       return { updated: false, becameActive: false, room };
     }
 
-    // Version check: reject stale update
-    if (typeof patch.version === 'number' && patch.version < room.snapshot.version) {
+    // Version check: reject stale update, while allowing the active device to send updates
+    // based on its last known version if the server bumped snapshot.version internally (e.g. heartbeat).
+    const minAcceptedVersion = isCurrentActive
+      ? (this.lastClientVersion.get(roomId) ?? room.snapshot.version)
+      : room.snapshot.version;
+    if (typeof patch.version === 'number' && patch.version < minAcceptedVersion) {
       return { updated: false, becameActive, room };
     }
 
@@ -425,6 +445,7 @@ export class ConnectRoomManager {
 
     room.snapshot.version++;
     room.snapshot.timestamp = Date.now();
+    this.lastClientVersion.set(roomId, room.snapshot.version);
 
     room.cachedState = {
       ...room.cachedState,

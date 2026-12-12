@@ -247,6 +247,10 @@ impl ProgressiveMediaStream {
         self.shared.condvar.notify_all();
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.shared.cancel.load(Ordering::Acquire)
+    }
+
     pub fn is_finished_ok(&self) -> bool {
         if self.shared.cancel.load(Ordering::Acquire) {
             return false;
@@ -660,6 +664,16 @@ pub(crate) struct CachedTrack {
     pub cancel: Arc<AtomicBool>,
 }
 
+impl CachedTrack {
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+            || matches!(
+                &self.input,
+                MediaInput::Progressive(s) if s.has_error() || s.is_cancelled()
+            )
+    }
+}
+
 /// Bounded 3-track RAM window (previous, current, next) with LRU eviction
 /// and disk spillover to `audio_cache/<hash>.bin` for HTTP streams.
 pub struct StreamCache {
@@ -714,7 +728,13 @@ impl StreamCache {
     }
 
     pub fn contains_ram(&self, url: &str) -> bool {
-        self.entries.iter().any(|e| e.url == url)
+        self.entries
+            .iter()
+            .any(|e| e.url == url && !e.is_poisoned())
+    }
+
+    pub fn remove(&mut self, url: &str) {
+        self.entries.retain(|e| e.url != url);
     }
 
     pub fn ram_len(&self) -> usize {
@@ -832,8 +852,7 @@ impl StreamCache {
         if let Some(idx) = self.entries.iter().position(|e| e.url == url) {
             let mut entry = self.entries.remove(idx).unwrap();
 
-            let is_poisoned = entry.cancel.load(Ordering::Acquire)
-                || matches!(&entry.input, MediaInput::Progressive(s) if s.has_error());
+            let is_poisoned = entry.is_poisoned();
 
             if !is_poisoned {
                 // Spill oversized finished HTTP stream to disk and swap to Local handle
@@ -892,10 +911,9 @@ impl StreamCache {
         duration: f64,
         cancel: Arc<AtomicBool>,
     ) {
-        // Remove any existing entry for the same URL so it moves to MRU
-        if let Some(idx) = self.entries.iter().position(|e| e.url == url) {
-            self.entries.remove(idx);
-        }
+        // Remove any existing entry for the same URL and prune any poisoned entries
+        self.entries
+            .retain(|e| e.url != url && !e.is_poisoned());
 
         // If this stream is already finished and exceeds the RAM spill threshold (40 MB),
         // spill it to disk immediately and keep a lightweight Local file handle in the window.
@@ -1175,5 +1193,48 @@ mod tests {
         assert_eq!(buf, vec![1u8; 128]);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_stream_cache_ignores_and_removes_poisoned_entries() {
+        let mut cache = StreamCache::with_limits(None, 3, 1024 * 1024, 10 * 1024 * 1024);
+
+        // 1. Cancelled entry
+        let url_cancelled = "https://example.com/cancelled.mp3";
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let stream_cancelled =
+            ProgressiveMediaStream::from_bytes_for_test(vec![1u8; 64], Some(1024), false);
+        cache.insert(
+            url_cancelled.to_string(),
+            MediaInput::Progressive(stream_cancelled),
+            120.0,
+            Arc::clone(&cancel_flag),
+        );
+        assert!(cache.contains_ram(url_cancelled));
+
+        // Poison via cancel flag
+        cancel_flag.store(true, Ordering::Release);
+        assert!(!cache.contains_ram(url_cancelled));
+        assert!(cache.get(url_cancelled).is_none());
+        assert_eq!(cache.ram_len(), 0);
+
+        // 2. Errored entry
+        let url_err = "https://example.com/errored.mp3";
+        let stream_err =
+            ProgressiveMediaStream::from_bytes_for_test(vec![2u8; 64], Some(1024), false);
+        {
+            let mut buf = stream_err.shared.buf.lock().unwrap();
+            buf.error = Some("network failure".to_string());
+            buf.finished = true;
+        }
+        cache.insert(
+            url_err.to_string(),
+            MediaInput::Progressive(stream_err),
+            120.0,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(!cache.contains_ram(url_err));
+        assert!(cache.get(url_err).is_none());
+        assert_eq!(cache.ram_len(), 0);
     }
 }

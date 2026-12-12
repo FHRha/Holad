@@ -143,20 +143,27 @@ function isOriginAllowed(origin: string | undefined, hostHeader?: string): boole
   return false;
 }
 
+function extractHostHeader(headers: Record<string, string | string[] | undefined>): string | undefined {
+  const rawHost = headers['x-forwarded-host'] || headers.host;
+  return Array.isArray(rawHost) ? rawHost[0] : rawHost;
+}
+
 const io = new Server(httpServer, {
   path: socketPath,
   allowRequest: (req, callback) => {
     const origin = req.headers.origin;
-    const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
-    const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+    const hostHeader = extractHostHeader(req.headers);
     const allowed = isOriginAllowed(origin, hostHeader);
     callback(allowed ? null : 'Origin not allowed', allowed);
   },
-  cors: {
-    origin: (origin, callback) => {
-      callback(null, isOriginAllowed(origin));
-    },
-    methods: ['GET', 'POST']
+  cors: (req, callback) => {
+    const origin = req.headers.origin;
+    const hostHeader = extractHostHeader(req.headers);
+    if (isOriginAllowed(origin, hostHeader)) {
+      callback(null, { origin: true, methods: ['GET', 'POST'] });
+    } else {
+      callback(null, { origin: false, methods: ['GET', 'POST'] });
+    }
   },
   maxHttpBufferSize: 1e6 // 1 MB limit to prevent OOM DoS
 });
@@ -972,7 +979,7 @@ app.post('/api/save-credentials', saveCredentialsRateLimiter, express.json({ lim
     // which fails to connect to Docker containers binding to 0.0.0.0.
     const resolvedUrl = url.replace('localhost', '127.0.0.1');
     const pingUrl = `${resolvedUrl}/rest/ping.view?${authParams}`;
-    const response = await fetch(pingUrl);
+    const response = await fetch(pingUrl, { signal: AbortSignal.timeout(5000) });
     
     if (!response.ok) {
        console.error(`[AUTH] Navidrome returned HTTP ${response.status} for ${pingUrl.replace(/&t=[^&]+&s=[^&]+/, '&t=***&s=***')}`);
@@ -1128,10 +1135,14 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
   }
 
   // Decode URI components in case native clients encoded them to pass non-ASCII headers
-  user = decodeURIComponent(user);
-  token = decodeURIComponent(token);
-  salt = decodeURIComponent(salt);
-  url = decodeURIComponent(url);
+  try {
+    user = decodeURIComponent(user);
+    token = decodeURIComponent(token);
+    salt = decodeURIComponent(salt);
+    url = decodeURIComponent(url);
+  } catch {
+    return res.status(401).send('Invalid auth encoding');
+  }
 
   if (user.trim().toLowerCase() !== roomId.trim().toLowerCase()) {
     return res.status(401).send('Room mismatch');

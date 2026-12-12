@@ -262,6 +262,11 @@ export const usePlaylistStore = create<PlaylistStore>()(
       
       deletePlaylist: (id) => {
         playlistSyncEpoch.delete(id);
+        const activeController = playlistSaveAbortControllers.get(id);
+        if (activeController) {
+          activeController.abort();
+          playlistSaveAbortControllers.delete(id);
+        }
         set((state) => ({
           playlists: state.playlists.filter(pl => pl.id !== id),
           pendingSyncIds: state.pendingSyncIds.filter(pid => pid !== id),

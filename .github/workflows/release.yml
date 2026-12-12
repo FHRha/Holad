@@ -9,6 +9,8 @@ on:
     paths:
       - 'Tauri/**'
       - 'installer/**'
+      - 'client/**'
+      - 'server/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/release.yml'
   workflow_dispatch:

@@ -23,6 +23,7 @@ export function useLyricsSync(currentTrack: Track | undefined, _audioElement: HT
 
   // Fetch lyrics when track changes
   useEffect(() => {
+    let cancelled = false;
     if (currentTrack) {
       // oxlint-disable-next-line
       setLoadingLyrics(true);
@@ -32,6 +33,7 @@ export function useLyricsSync(currentTrack: Track | undefined, _audioElement: HT
       setActiveLyricIndex(-1);
       
       getLyricsBySongId(currentTrack.id).then(structuredLine => {
+        if (cancelled) return;
         if (structuredLine && structuredLine.length > 0) {
           const firstLine = structuredLine[0];
           const hasTime = firstLine.start !== undefined || firstLine.offset !== undefined || firstLine.time !== undefined;
@@ -53,6 +55,7 @@ export function useLyricsSync(currentTrack: Track | undefined, _audioElement: HT
         } else {
           // oxlint-disable-next-line
           getLyrics(currentTrack.artist, currentTrack.title).then(lyric => {
+            if (cancelled) return;
             if (lyric) {
               const parsedLrc = parseLRC(lyric);
               if (parsedLrc.length > 0) {
@@ -62,11 +65,18 @@ export function useLyricsSync(currentTrack: Track | undefined, _audioElement: HT
               }
             }
             setLoadingLyrics(false);
+          }).catch(() => {
+            if (!cancelled) setLoadingLyrics(false);
           });
         }
+      }).catch(() => {
+        if (!cancelled) setLoadingLyrics(false);
       });
     }
     setIsUserScrolled(false);
+    return () => {
+      cancelled = true;
+    };
   }, [currentTrack?.id]);
 
   const isUserScrolledRef = useRef(false);
@@ -346,7 +356,8 @@ export function useLyricsSync(currentTrack: Track | undefined, _audioElement: HT
 
   const handleLyricClick = (time: number) => {
     if (currentTrack) {
-      getAudioEngine().seek(time);
+      const engine = getAudioEngine();
+      if (engine) engine.seek(time);
       setIsUserScrolled(false);
     }
   };

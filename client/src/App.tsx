@@ -241,7 +241,7 @@ function MainAppContent() {
 
   const isLoginRoute = location.pathname === '/login';
 
-  const [isMobile, setIsMobile] = useState(isMobileDevice);
+  const [isMobile, setIsMobile] = useState(() => isMobileDevice());
 
   useEffect(() => {
     const handleResize = () => {

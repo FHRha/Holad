@@ -242,43 +242,48 @@ export function queryTracks(options: LibraryQueryOptions = {}): {
     params.push(options.genre);
   }
 
+  const executeQuery = (conds: string[], queryParams: any[]): { tracks: CachedTrack[]; total: number } => {
+    const whereClause = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+
+    const countRow = db
+      .prepare(`SELECT COUNT(*) as count FROM cached_tracks ${whereClause}`)
+      .get(...queryParams) as { count: number };
+    const total = countRow?.count || 0;
+
+    const rows = db
+      .prepare(
+        `
+      SELECT * FROM cached_tracks
+      ${whereClause}
+      ORDER BY ${sortCol} ${order}
+      LIMIT ? OFFSET ?
+    `
+      )
+      .all(...queryParams, limit, offset) as CachedTrack[];
+
+    return { tracks: rows, total };
+  };
+
   if (options.search && options.search.trim()) {
     const sanitized = sanitizeFtsQuery(options.search);
     if (sanitized) {
       try {
-        conditions.push('rowid IN (SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?)');
-        params.push(sanitized);
+        return executeQuery(
+          [...conditions, 'rowid IN (SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?)'],
+          [...params, sanitized]
+        );
       } catch {
-        conditions.push('(title LIKE ? OR artist LIKE ? OR album LIKE ?)');
-        const pat = `%${options.search.trim()}%`;
-        params.push(pat, pat, pat);
+        // Fallback to LIKE if FTS5 MATCH fails (e.g. syntax error)
       }
-    } else {
-      conditions.push('(title LIKE ? OR artist LIKE ? OR album LIKE ?)');
-      const pat = `%${options.search.trim()}%`;
-      params.push(pat, pat, pat);
     }
+    const pat = `%${options.search.trim()}%`;
+    return executeQuery(
+      [...conditions, '(title LIKE ? OR artist LIKE ? OR album LIKE ?)'],
+      [...params, pat, pat, pat]
+    );
   }
 
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  const countRow = db
-    .prepare(`SELECT COUNT(*) as count FROM cached_tracks ${whereClause}`)
-    .get(...params) as { count: number };
-  const total = countRow?.count || 0;
-
-  const rows = db
-    .prepare(
-      `
-    SELECT * FROM cached_tracks
-    ${whereClause}
-    ORDER BY ${sortCol} ${order}
-    LIMIT ? OFFSET ?
-  `
-    )
-    .all(...params, limit, offset) as CachedTrack[];
-
-  return { tracks: rows, total };
+  return executeQuery(conditions, params);
 }
 
 export function queryAlbums(options: LibraryQueryOptions = {}): {
@@ -418,7 +423,7 @@ export function getSyncState(userId?: string): LibrarySyncState | null {
       const row = db
         .prepare('SELECT * FROM library_sync_state WHERE user_id = ? OR id = ? LIMIT 1')
         .get(userId, userId);
-      if (row) return row as LibrarySyncState;
+      return (row as LibrarySyncState) || null;
     }
     const row = db
       .prepare('SELECT * FROM library_sync_state ORDER BY last_sync_time DESC LIMIT 1')

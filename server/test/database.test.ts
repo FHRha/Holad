@@ -965,3 +965,112 @@ describe('Encryption Key Migration & Foreign Keys', () => {
   });
 });
 
+describe('Wave 3 DB Fixes (libraryTable & deleteUserData)', () => {
+  it('getSyncState(userId) returns null when user has no sync state instead of falling back to another user', () => {
+    const u1 = 'sync_u1_' + Date.now();
+    const u2 = 'sync_u2_' + Date.now();
+    database.setSyncState({
+      id: u1,
+      user_id: u1,
+      status: 'idle',
+      progress: 100,
+      total_tracks: 10,
+      total_albums: 2,
+      total_artists: 1,
+      last_sync_time: Date.now(),
+      error: null,
+    });
+
+    expect(database.getSyncState(u1)?.user_id).toBe(u1);
+    expect(database.getSyncState(u2)).toBeNull();
+    expect(database.getSyncState()?.user_id).toBeTruthy();
+
+    database.deleteUserData(u1);
+  });
+
+  it('queryTracks falls back to LIKE when FTS5 MATCH throws a syntax error', () => {
+    const uid = 'fts_fallback_user_' + Date.now();
+    database.upsertTracksBatch([
+      {
+        id: 'fts_trk_1',
+        user_id: uid,
+        title: 'UniqueFtsFallbackSong',
+        artist: 'ArtistOne',
+        album: 'AlbumOne',
+        duration: 180,
+      },
+    ]);
+
+    const origPrepare = database.db.prepare.bind(database.db);
+    const prepareSpy = vi.spyOn(database.db, 'prepare').mockImplementation((sql: string) => {
+      if (sql.includes('tracks_fts MATCH')) {
+        throw new Error('fts5: syntax error near');
+      }
+      return origPrepare(sql);
+    });
+
+    try {
+      const res = database.queryTracks({ userId: uid, search: 'UniqueFtsFallbackSong' });
+      expect(res.total).toBe(1);
+      expect(res.tracks[0]?.id).toBe('fts_trk_1');
+    } finally {
+      prepareSpy.mockRestore();
+      database.deleteUserData(uid);
+    }
+  });
+
+  it('deleteUserData removes library_sync_state and cached library tables for the user only', () => {
+    const u1 = 'del_lib_u1_' + Date.now();
+    const u2 = 'del_lib_u2_' + Date.now();
+    database.ensureUserExists(u1);
+    database.ensureUserExists(u2);
+
+    database.setSyncState({
+      id: u1,
+      user_id: u1,
+      status: 'idle',
+      progress: 100,
+      total_tracks: 1,
+      total_albums: 1,
+      total_artists: 1,
+      last_sync_time: Date.now(),
+      error: null,
+    });
+    database.setSyncState({
+      id: u2,
+      user_id: u2,
+      status: 'idle',
+      progress: 100,
+      total_tracks: 1,
+      total_albums: 1,
+      total_artists: 1,
+      last_sync_time: Date.now(),
+      error: null,
+    });
+
+    database.upsertArtistsBatch([
+      { id: `${u1}_art`, user_id: u1, name: 'Art1' },
+      { id: `${u2}_art`, user_id: u2, name: 'Art2' },
+    ]);
+    database.upsertAlbumsBatch([
+      { id: `${u1}_alb`, user_id: u1, name: 'Alb1', artist: 'Art1', artist_id: `${u1}_art` },
+      { id: `${u2}_alb`, user_id: u2, name: 'Alb2', artist: 'Art2', artist_id: `${u2}_art` },
+    ]);
+    database.upsertTracksBatch([
+      { id: `${u1}_trk`, user_id: u1, title: 'Trk1', artist: 'Art1', album: 'Alb1', album_id: `${u1}_alb`, duration: 100 },
+      { id: `${u2}_trk`, user_id: u2, title: 'Trk2', artist: 'Art2', album: 'Alb2', album_id: `${u2}_alb`, duration: 100 },
+    ]);
+
+    database.deleteUserData(u1);
+
+    expect(database.getSyncState(u1)).toBeNull();
+    expect(database.getSyncState(u2)?.user_id).toBe(u2);
+    expect(database.db.prepare('SELECT COUNT(*) as c FROM cached_tracks WHERE user_id = ?').get(u1)).toEqual({ c: 0 });
+    expect(database.db.prepare('SELECT COUNT(*) as c FROM cached_albums WHERE user_id = ?').get(u1)).toEqual({ c: 0 });
+    expect(database.db.prepare('SELECT COUNT(*) as c FROM cached_artists WHERE user_id = ?').get(u1)).toEqual({ c: 0 });
+    expect(database.db.prepare('SELECT COUNT(*) as c FROM cached_tracks WHERE user_id = ?').get(u2)).toEqual({ c: 1 });
+
+    database.deleteUserData(u2);
+  });
+});
+

@@ -130,5 +130,11 @@ jobs:
           eval docker buildx imagetools create $TAGS_ARGS $DIGEST_ARGS
 
       - name: Inspect final multi-platform image
+        if: steps.meta.outputs.tags != ''
         run: |
-          docker buildx imagetools inspect ghcr.io/${{ env.REPO_LOWER }}:${{ steps.meta.outputs.version || 'latest' }}
+          FIRST_TAG=$(jq -r '.tags[0] // empty' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if [ -n "$FIRST_TAG" ]; then
+            docker buildx imagetools inspect "$FIRST_TAG"
+          else
+            echo "No tags were published; skipping inspect."
+          fi
