@@ -2304,7 +2304,11 @@ function pipeAudioStream(upstreamResponse: Response, req: express.Request, res: 
   res.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
   // Instruct Nginx, Caddy, Cloudflare and other reverse proxies not to buffer this real-time audio stream
   res.set('X-Accel-Buffering', 'no');
-  res.set('Cache-Control', 'private, max-age=3600, no-transform');
+  if (req.query?.preloadChunk !== undefined) {
+    res.set('Cache-Control', 'no-store, no-transform');
+  } else {
+    res.set('Cache-Control', 'private, max-age=3600, no-transform');
+  }
   res.set('Accept-Ranges', 'bytes');
   res.set('Content-Type', upstreamResponse.headers.get('content-type') || 'audio/mpeg');
   

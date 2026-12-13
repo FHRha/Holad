@@ -279,7 +279,11 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                     outgoingIndex,
                     this.volume * this.volumeMultiplier
                 );
-            } else if (this.settings.isGaplessEnabled && this.preloadManager.isTrackPreloaded(track?.id)) {
+            } else if (
+                this.settings.isGaplessEnabled &&
+                this.preloadManager.isTrackPreloaded(track?.id) &&
+                !((this.getStandbyDeck()?.element?.src || '').includes('preloadChunk='))
+            ) {
                 // Gapless handover
                 const outgoingIndex = this.activeIndex;
                 const incomingIndex = (1 - this.activeIndex) as 0 | 1;

@@ -220,7 +220,7 @@ export class WebAudioPipeline implements IWebAudioPipeline {
             if (rampDuration > 0) {
                 gainParam.linearRampToValueAtTime(target, now + rampDuration);
             } else {
-                gainParam.setTargetAtTime(target, now, 0.015);
+                gainParam.setValueAtTime(target, now);
             }
         } catch (e) {
             try { gainParam.value = target; } catch (e2) {}
@@ -336,6 +336,10 @@ export class WebAudioPipeline implements IWebAudioPipeline {
             }
         } catch (e) {
             try {
+                outGainParam.cancelScheduledValues(effectiveStartTime);
+                inGainParam.cancelScheduledValues(effectiveStartTime);
+                outGainParam.setValueAtTime(0, effectiveStartTime);
+                inGainParam.setValueAtTime(1, effectiveStartTime);
                 outGainParam.value = 0;
                 inGainParam.value = 1;
             } catch (e2) {}

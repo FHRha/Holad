@@ -303,6 +303,9 @@ export class AudioDeck implements IAudioDeck {
         } catch (err) {
             this.setState('error');
             this.emit('error', err);
+            if (src) {
+                throw err;
+            }
         }
     }
 
