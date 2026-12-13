@@ -1,4 +1,7 @@
+import { toast } from 'sonner';
+import i18n from '../i18n';
 import { useHoladStore } from '../store/holadStore';
+import { invalidateLibraryCaches } from './libraryCache';
 
 type NetworkListener = (online: boolean) => void;
 
@@ -9,6 +12,9 @@ class NetworkStatusManager {
   private isTesting: boolean = false;
   private pingFailures: number = 0;
   private healthCheckTimer: any = null;
+  private offlineToastShown: boolean = false;
+  private lastOfflineToastAt: number = 0;
+  private readonly OFFLINE_TOAST_COOLDOWN_MS = 5000;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -71,11 +77,14 @@ class NetworkStatusManager {
   }
 
   public setForcedOffline(forced: boolean): void {
+    const wasOnline = this.isOnline();
     if (forced) {
       this.stopHealthCheck();
     }
     if (this.forcedOffline !== forced) {
       this.forcedOffline = forced;
+      const nextOnline = this.isOnline();
+      this.handleConnectivityTransition(wasOnline, nextOnline);
       this.notifyListeners();
     }
   }
@@ -114,6 +123,7 @@ class NetworkStatusManager {
   }
 
   public setOnline(status: boolean): void {
+    const wasOnline = this.isOnline();
     if (status) {
       this.stopHealthCheck();
     } else if (!this.forcedOffline && !this.isTesting) {
@@ -121,6 +131,8 @@ class NetworkStatusManager {
     }
     if (this.online !== status) {
       this.online = status;
+      const nextOnline = this.isOnline();
+      this.handleConnectivityTransition(wasOnline, nextOnline);
       this.notifyListeners();
     }
   }
@@ -129,6 +141,8 @@ class NetworkStatusManager {
     this.stopHealthCheck();
     this.isTesting = true;
     this.forcedOffline = false;
+    this.offlineToastShown = false;
+    this.lastOfflineToastAt = 0;
     this.online = status;
     this.notifyListeners();
   }
@@ -137,8 +151,32 @@ class NetworkStatusManager {
     this.stopHealthCheck();
     this.isTesting = false;
     this.forcedOffline = false;
+    this.offlineToastShown = false;
+    this.lastOfflineToastAt = 0;
     this.online = typeof navigator !== 'undefined' ? navigator.onLine : true;
     this.notifyListeners();
+  }
+
+  private handleConnectivityTransition(wasOnline: boolean, nextOnline: boolean): void {
+    if (this.isTesting || wasOnline === nextOnline) return;
+
+    if (wasOnline && !nextOnline) {
+      const now = Date.now();
+      if (!this.offlineToastShown && now - this.lastOfflineToastAt >= this.OFFLINE_TOAST_COOLDOWN_MS) {
+        this.offlineToastShown = true;
+        this.lastOfflineToastAt = now;
+        toast.error(
+          i18n.t('network.offline_toast', 'Нет подключения к сети. Работаем в оффлайн-режиме'),
+          { id: 'network-offline' }
+        );
+      }
+      return;
+    }
+
+    if (!wasOnline && nextOnline) {
+      this.offlineToastShown = false;
+      invalidateLibraryCaches();
+    }
   }
 
   public subscribe(listener: NetworkListener): () => void {

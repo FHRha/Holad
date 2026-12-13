@@ -1,8 +1,47 @@
 import { useState, useEffect } from 'react';
-import { getArtist, getTopSongs, getArtistInfo, getCoverArtUrl, searchAll, getSimilarSongs } from '../api/subsonic';
+import { getArtist, getTopSongs, getArtistInfo, getCoverArtUrl, searchAll, getAlbum } from '../api/subsonic';
 import { getExternalArtistStats } from '../api/externalApi';
 import { usePlayerStore } from '../store/playerStore';
 import type { Track } from '../store/playerStore';
+import { splitArtists } from '../components/common/ArtistLinks';
+import { subscribeLibraryInvalidation } from '../utils/libraryCache';
+
+const MAX_RADIO_ALBUMS = 20;
+
+function isTrackByArtist(
+  song: any,
+  artistId: string,
+  artistName?: string,
+  albumArtistId?: string
+): boolean {
+  if (!song) return false;
+  if (song.artistId === artistId) return true;
+
+  const normalizedTarget = artistName?.trim().toLowerCase();
+  if (normalizedTarget && typeof song.artist === 'string') {
+    const normalizedSongArtist = song.artist.trim().toLowerCase();
+    if (normalizedSongArtist === normalizedTarget) return true;
+    const contributors = splitArtists(song.artist);
+    if (contributors.some(part => part.toLowerCase() === normalizedTarget)) {
+      return true;
+    }
+  }
+
+  if (albumArtistId === artistId && !song.artistId) {
+    return true;
+  }
+
+  return false;
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
 
 export function useArtistData(id: string | undefined) {
   const { setQueueAndPlay } = usePlayerStore();
@@ -13,9 +52,16 @@ export function useArtistData(id: string | undefined) {
   const [topSongs, setTopSongs] = useState<Track[]>([]);
   const [loading, setLoading] = useState(true);
   const [tracksLoading, setTracksLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Extract ID from slug like "Oxxxymiron-12345"
   const actualId = id ? id.split('-').pop() : '';
+
+  useEffect(() => {
+    return subscribeLibraryInvalidation(() => {
+      setRefreshTick(tick => tick + 1);
+    });
+  }, []);
 
   useEffect(() => {
     if (!actualId) return;
@@ -113,7 +159,7 @@ export function useArtistData(id: string | undefined) {
     return () => {
       cancelled = true;
     };
-  }, [actualId]);
+  }, [actualId, refreshTick]);
 
   const handlePlayArtist = () => {
     if (topSongs.length > 0) {
@@ -135,15 +181,46 @@ export function useArtistData(id: string | undefined) {
   const handlePlayRadio = async () => {
     if (!artist?.id) return;
     try {
-      const similarSongs = await getSimilarSongs(artist.id, 50).catch(() => []);
-      const combined = [...topSongs.slice(0, 10), ...similarSongs];
+      const albumsToFetch = Array.isArray(artist.album)
+        ? artist.album.slice(0, MAX_RADIO_ALBUMS)
+        : [];
 
-      const uniqueMap = new Map();
-      combined.forEach(s => {
-        if (!uniqueMap.has(s.id)) uniqueMap.set(s.id, s);
-      });
+      const albumResults = await Promise.all(
+        albumsToFetch.map((album: any) =>
+          getAlbum(album.id)
+            .then(songs => ({
+              songs: Array.isArray(songs) ? songs : [],
+              albumArtistId: album.artistId as string | undefined,
+            }))
+            .catch(() => ({
+              songs: [],
+              albumArtistId: album.artistId as string | undefined,
+            }))
+        )
+      );
 
-      const shuffledRadio = Array.from(uniqueMap.values()).sort(() => Math.random() - 0.5);
+      const candidateSongs: any[] = [];
+      for (const s of topSongs) {
+        if (isTrackByArtist(s, artist.id, artist.name)) {
+          candidateSongs.push(s);
+        }
+      }
+      for (const { songs, albumArtistId } of albumResults) {
+        for (const s of songs) {
+          if (isTrackByArtist(s, artist.id, artist.name, albumArtistId)) {
+            candidateSongs.push(s);
+          }
+        }
+      }
+
+      const uniqueMap = new Map<string, any>();
+      for (const s of candidateSongs) {
+        if (s?.id && !uniqueMap.has(s.id)) {
+          uniqueMap.set(s.id, s);
+        }
+      }
+
+      const shuffledRadio = shuffleArray(Array.from(uniqueMap.values()));
 
       const tracksForQueue: Track[] = shuffledRadio.map((s: any) => ({
         id: s.id,

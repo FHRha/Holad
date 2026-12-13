@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getArtists } from '../../api/subsonic';
 import ArtistCard from '../common/ArtistCard';
@@ -42,6 +42,8 @@ export default function ArtistsView() {
   const [artists, setArtists] = useState<any[]>(() => initialCache?.artists || []);
   const [loading, setLoading] = useState(() => !initialCache);
   const [search, setSearch] = useState('');
+  const loadArtistsRef = useRef<((isBackground?: boolean) => Promise<void>) | null>(null);
+  const prevOfflineRef = useRef(isOffline);
 
   useEffect(() => {
     let isMounted = true;
@@ -111,6 +113,7 @@ export default function ArtistsView() {
       }
     };
 
+    loadArtistsRef.current = loadArtists;
     void loadArtists(false);
     const unsubscribe = subscribeLibraryInvalidation(() => {
       if (isMounted) {
@@ -120,9 +123,19 @@ export default function ArtistsView() {
 
     return () => {
       isMounted = false;
+      loadArtistsRef.current = null;
       unsubscribe();
     };
   }, [role]);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline) {
+      cachedArtistsData = null;
+      void loadArtistsRef.current?.(artists.length > 0);
+    }
+  }, [isOffline]);
 
   const debouncedSearch = useDebounce(search, 300);
 

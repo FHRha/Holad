@@ -507,7 +507,21 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   }, [currentTrack?.id, playActionId, cancelStandbyPreload]);
 
   useEffect(() => {
-    if (!currentTrack) return;
+    if (!currentTrack) {
+      cancelStandbyPreload();
+      engineRef.current.pause();
+      engineRef.current.setDeckTrackId?.(0, null);
+      engineRef.current.setDeckTrackId?.(1, null);
+      engineRef.current.setCurrentTrack?.(null);
+      prevTrackIdRef.current = null;
+      loadedNativeTrackIdRef.current = null;
+      latestPositionRef.current = 0;
+      latestTrackIdRef.current = null;
+      prevIsPlayingRef.current = false;
+      setProgress(0);
+      setDuration(0);
+      return;
+    }
 
     const isNativeAudio = isTauri() && audioBackend !== 'web';
     if (!isNativeAudio && !isInitializedRef.current) return;
@@ -523,9 +537,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           effectiveIsAvailable = true;
         } else {
           if (prevTrackIdRef.current !== currentTrack.id) {
-            if (!(isNativeAudio && usePlayerStore.getState().isPlaying)) {
-              engineRef.current.pause();
-            }
+            engineRef.current.pause();
           }
           return;
         }
@@ -594,9 +606,11 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
     const snapshot = useHoladStore.getState().snapshot;
 
-    // A track should only be actively played if the user explicitly commanded playback (playActionId > 0)
-    // or if the engine was already physically playing across track changes (wasPlayingEngine).
-    const isActivelyPlaying = isPlayingStore && (wasPlayingEngine || playActionId > 0);
+    const isJamFollower = Boolean(usePlayerStore.getState().roomId && role !== 'host');
+    // A track should only be actively played if the user explicitly commanded playback (playActionId > 0),
+    // if the engine was already physically playing across track changes (wasPlayingEngine),
+    // or if this client is a Jam follower syncing to the host.
+    const isActivelyPlaying = isPlayingStore && (isJamFollower || wasPlayingEngine || playActionId > 0);
 
     if (isActivelyPlaying && isActiveDevice && !isSpeakerDj) {
       const isNativeAudio = isTauri() && audioBackend !== 'web';
@@ -642,6 +656,10 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           setIsPlaying(false);
           engineRef.current.pause();
           return;
+        }
+        if (currentTrackRef.current?.id === currentTrack.id) {
+          prevTrackIdRef.current = null;
+          engineRef.current.pause();
         }
         if (usePlayerStore.getState().isPlaying && isActiveDeviceRef.current) {
           scheduleStreamRecovery('playTrack-error', e);
@@ -738,7 +756,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         standbyPreloadCancelRef.current = () => cancelIdle(idleHandle);
       }
     }
-  }, [currentTrack, srcTrackId, audioSrc, srcLoading, isActiveDevice, isSpeakerDj, audioRefs, setAudioElement, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, initialPosition, setInitialPosition, setIsPlaying, playActionId, isAvailable, audioBackend, cancelStandbyPreload, webEngineInitTick]);
+  }, [currentTrack, srcTrackId, audioSrc, srcLoading, isActiveDevice, isSpeakerDj, audioRefs, setAudioElement, effectiveSettings.isCrossfadeEnabled, effectiveSettings.crossfadeDuration, initialPosition, setInitialPosition, setIsPlaying, playActionId, isAvailable, audioBackend, cancelStandbyPreload, webEngineInitTick, role, setProgress, setDuration]);
 
   const restoredLocalStorageTrackIdRef = useRef<string | null>(null);
 
@@ -839,7 +857,10 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   
     // Handle play/pause toggle
     useEffect(() => {
-      if (!currentTrack) return;
+      if (!currentTrack) {
+        prevIsPlayingRef.current = false;
+        return;
+      }
   
       const isHydrated = isSessionHydrated || usePlayerStore.getState().isSessionHydrated;
       const currentPlayActionId = usePlayerStore.getState().playActionId;

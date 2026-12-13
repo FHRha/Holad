@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Play, Pause, Heart, MoreHorizontal, Radio, Music, ListPlus, ArrowLeft, Download, Ban } from 'lucide-react';
+import { Play, Pause, Heart, MoreHorizontal, Radio, Music, ListPlus, ArrowLeft, Download, Ban, WifiOff, AlertCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getCoverArtUrl, starItem, unstarItem } from '../../api/subsonic';
 import { formatDurationVerbose } from '../../utils/timeFormat';
@@ -11,8 +11,10 @@ import ArtistLinks from '../common/ArtistLinks';
 import RatingStars from '../common/RatingStars';
 import LongPressWrapper from '../common/LongPressWrapper';
 import { DetailHeaderSkeleton, TrackListSkeleton, Skeleton } from '../common/Skeleton';
+import EmptyState from '../common/EmptyState';
 import TrackTableHeader from '../common/TrackTableHeader';
 import { useDownloadStore, isItemDownloaded } from '../../store/downloadStore';
+import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { useUIStore } from '../../store/uiStore';
 import { isTrackExcluded } from '../../utils/trackFingerprint';
 
@@ -26,10 +28,14 @@ export default function AlbumView() {
   const { openMenu } = useContextMenuStore();
   const openUnignoreModal = useUIStore(state => state.openUnignoreModal);
   const downloads = useDownloadStore(state => state.downloads);
+  const { isOffline } = useNetworkStatus();
   const isGuest = usePlayerStore(state => !!state.roomId && state.role !== 'host');
 
   const {
     album,
+    loading,
+    error,
+    retry,
     dominantColor,
     visibleCount,
     isLiked,
@@ -44,7 +50,7 @@ export default function AlbumView() {
     handleAlbumRadio
   } = useAlbumData(id, observerTarget);
 
-  if (!album) {
+  if (loading && !album) {
     return (
       <div className="flex-1 overflow-y-auto relative h-full bg-transparent md:bg-background custom-scrollbar">
         <div className="px-4 md:px-8 pt-[calc(1.5rem+var(--safe-area-inset-top))] md:py-10 flex flex-col gap-6 md:gap-10 pb-[calc(8rem+var(--safe-area-inset-bottom))] md:pb-10">
@@ -81,6 +87,36 @@ export default function AlbumView() {
             </div>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (!loading && !album) {
+    return (
+      <div className="flex-1 overflow-y-auto relative h-full bg-transparent md:bg-background custom-scrollbar flex flex-col">
+        <div className="px-4 md:px-8 pt-[calc(1.5rem+var(--safe-area-inset-top))] md:py-10 relative">
+          <button
+            onClick={() => navigate(-1)}
+            aria-label={t('common.back', 'Назад')}
+            className="md:hidden p-2 rounded-full bg-black/40 hover:bg-black/60 text-foreground transition-colors"
+          >
+            <ArrowLeft size={20} />
+          </button>
+        </div>
+        <EmptyState
+          className="flex-1 py-16 pb-[calc(8rem+var(--safe-area-inset-bottom))] md:pb-16"
+          icon={isOffline ? <WifiOff size={48} /> : <AlertCircle size={48} />}
+          title={isOffline ? t('views.offline_title', 'Нет подключения к сети') : t('views.album_load_error', 'Не удалось загрузить альбом')}
+          description={isOffline ? t('views.offline_desc', 'Проверьте соединение с интернетом и попробуйте снова') : (error || t('views.album_load_error_desc', 'Проверьте подключение к серверу и попробуйте снова'))}
+          action={
+            <button
+              onClick={() => void retry()}
+              className="px-6 py-2.5 rounded-full bg-primary text-black font-bold text-sm hover:scale-105 transition-transform"
+            >
+              {t('common.retry', 'Повторить')}
+            </button>
+          }
+        />
       </div>
     );
   }

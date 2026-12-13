@@ -334,10 +334,18 @@ export const createQueueSlice: StateCreator<
     const now = Date.now();
     const newVersion = `${now}-${Math.random().toString(36).substring(2, 7)}`;
     syncQueueToServer([], -1, newVersion, now, undefined, true, true);
+    const audioStore = useAudioStore.getState();
+    audioStore.setProgress(0);
+    audioStore.setDuration(0);
+    try {
+      localStorage.removeItem('holad_track');
+      localStorage.removeItem('holad_time');
+    } catch {}
     set({
       queue: [],
       originalQueue: [],
       currentIndex: -1,
+      initialPosition: 0,
       isPlaying: false,
       isShuffle: false,
       playbackUpdatedAt: now,

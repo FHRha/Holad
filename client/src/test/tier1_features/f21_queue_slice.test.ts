@@ -1,14 +1,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { usePlayerStore } from '../../store/playerStore';
+import { useAudioStore } from '../../store/audioStore';
 import { Track } from '../../types';
 
 describe('queueSlice', () => {
   beforeEach(() => {
+    localStorage.clear();
+    useAudioStore.setState({ progress: 0, duration: 0, buffered: 0 });
     usePlayerStore.setState({
       queue: [],
       originalQueue: [],
       currentIndex: -1,
+      initialPosition: 0,
       isShuffle: false,
+      isPlaying: false,
     });
   });
 
@@ -71,5 +76,45 @@ describe('queueSlice', () => {
       expect(state.isShuffle).toBe(false);
       expect(state.queue[0].id).toBe('t1');
     });
+  });
+
+  it('clearQueue resets initialPosition, audioStore progress/duration, and localStorage track/time', () => {
+    localStorage.setItem('holad_track', 't1');
+    localStorage.setItem('holad_time', '42');
+    useAudioStore.setState({ progress: 55, duration: 200 });
+    usePlayerStore.setState({
+      queue: [mockTrack1, mockTrack2],
+      originalQueue: [mockTrack1, mockTrack2],
+      currentIndex: 0,
+      initialPosition: 42000,
+      isPlaying: true,
+      isShuffle: true,
+    });
+
+    usePlayerStore.getState().clearQueue();
+
+    const playerState = usePlayerStore.getState();
+    const audioState = useAudioStore.getState();
+    expect(playerState.queue).toEqual([]);
+    expect(playerState.originalQueue).toEqual([]);
+    expect(playerState.currentIndex).toBe(-1);
+    expect(playerState.initialPosition).toBe(0);
+    expect(playerState.isPlaying).toBe(false);
+    expect(playerState.isShuffle).toBe(false);
+    expect(audioState.progress).toBe(0);
+    expect(audioState.duration).toBe(0);
+    expect(localStorage.getItem('holad_track')).toBeNull();
+    expect(localStorage.getItem('holad_time')).toBeNull();
+  });
+
+  it('setQueueAndPlay resets initialPosition to 0', () => {
+    usePlayerStore.setState({ initialPosition: 35000 });
+
+    usePlayerStore.getState().setQueueAndPlay([mockTrack1, mockTrack2], 1);
+
+    const state = usePlayerStore.getState();
+    expect(state.currentIndex).toBe(1);
+    expect(state.initialPosition).toBe(0);
+    expect(state.isPlaying).toBe(true);
   });
 });

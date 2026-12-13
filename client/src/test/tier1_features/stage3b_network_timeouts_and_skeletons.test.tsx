@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, renderHook, waitFor, cleanup } from '@testing-library/react';
+import { render, renderHook, waitFor, cleanup, screen, fireEvent, act } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import {
   Skeleton,
@@ -167,6 +169,146 @@ describe('Stage 3B: Network Timeouts, Progressive Loading & Skeletons', () => {
 
       const pulseBlocks = container.querySelectorAll('.animate-pulse');
       expect(pulseBlocks.length).toBeGreaterThan(10);
+    });
+  });
+
+  describe('networkStatus offline toast & library cache invalidation', () => {
+    it('shows debounced offline toast on online->offline and invalidates library caches on offline->online', async () => {
+      const { networkManager, setNetworkStatusForTesting, resetNetworkStatusForTesting } = await import('../../utils/networkStatus');
+      const libraryCache = await import('../../utils/libraryCache');
+
+      resetNetworkStatusForTesting();
+      networkManager.setOnline(true);
+
+      const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => 'toast-id');
+      const invalidateSpy = vi.spyOn(libraryCache, 'invalidateLibraryCaches');
+
+      // Testing mode should NOT emit toast or invalidate caches
+      setNetworkStatusForTesting(false);
+      setNetworkStatusForTesting(true);
+      expect(toastErrorSpy).not.toHaveBeenCalled();
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      // Exit testing mode and test real transitions
+      resetNetworkStatusForTesting();
+      networkManager.setOnline(true);
+      toastErrorSpy.mockClear();
+      invalidateSpy.mockClear();
+
+      // Online -> Offline
+      networkManager.setOnline(false);
+      expect(toastErrorSpy).toHaveBeenCalledTimes(1);
+
+      // Repeated offline call should not spam toast
+      networkManager.setOnline(false);
+      expect(toastErrorSpy).toHaveBeenCalledTimes(1);
+
+      // Offline -> Online
+      networkManager.setOnline(true);
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+
+      resetNetworkStatusForTesting();
+    });
+  });
+
+  describe('useAlbumData & AlbumView network resilience', () => {
+    it('exposes loading/error states and retries via useAlbumData and AlbumView', async () => {
+      const subsonic = await import('../../api/subsonic');
+      const getAlbumFullSpy = vi.spyOn(subsonic, 'getAlbumFull')
+        .mockRejectedValueOnce(new Error('Network error'))
+        .mockResolvedValueOnce({
+          id: 'alb-retry-1',
+          name: 'Recovered Album',
+          artist: 'Test Artist',
+          songCount: 1,
+          duration: 200,
+          song: [{ id: 't-1', title: 'Track 1', duration: 200 }],
+        });
+
+      vi.spyOn(subsonic, 'getCoverArtUrl').mockReturnValue('http://example.com/cover.jpg');
+
+      const { default: AlbumView } = await import('../../components/views/AlbumView');
+
+      render(
+        <MemoryRouter initialEntries={['/album/alb-retry-1']}>
+          <Routes>
+            <Route path="/album/:id" element={<AlbumView />} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Повторить|Retry/i })).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Повторить|Retry/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Recovered Album')).toBeTruthy();
+      });
+      expect(getAlbumFullSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('reloads album when library caches are invalidated', async () => {
+      const subsonic = await import('../../api/subsonic');
+      const getAlbumFullSpy = vi.spyOn(subsonic, 'getAlbumFull')
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce({
+          id: 'alb-inv-1',
+          name: 'Reloaded Album',
+          artist: 'Artist',
+          songCount: 0,
+          duration: 0,
+          song: [],
+        });
+
+      const { useAlbumData } = await import('../../hooks/useAlbumData');
+      const { invalidateLibraryCaches } = await import('../../utils/libraryCache');
+      const observerRef = { current: null };
+
+      const { result } = renderHook(() => useAlbumData('alb-inv-1', observerRef));
+
+      await waitFor(() => {
+        expect(result.current.loading).toBe(false);
+      });
+      expect(result.current.album).toBeNull();
+      expect(result.current.error).toBeTruthy();
+
+      act(() => {
+        invalidateLibraryCaches();
+      });
+
+      await waitFor(() => {
+        expect(result.current.album?.name).toBe('Reloaded Album');
+      });
+      expect(result.current.error).toBeNull();
+      expect(getAlbumFullSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('MainContent offline without cache', () => {
+    it('does not show infinite skeleton when offline without cache', async () => {
+      const { networkManager, resetNetworkStatusForTesting } = await import('../../utils/networkStatus');
+      networkManager.setForcedOffline(true);
+
+      const subsonic = await import('../../api/subsonic');
+      const fetchAlbumsSpy = vi.spyOn(subsonic, 'fetchAlbums').mockImplementation(() => new Promise(() => {}));
+
+      const { default: MainContent } = await import('../../components/layout/MainContent');
+      const { container } = render(
+        <MemoryRouter>
+          <MainContent />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/Здесь пока пусто|It's empty here/i)).toBeTruthy();
+      });
+      expect(container.querySelectorAll('.animate-pulse').length).toBe(0);
+      expect(fetchAlbumsSpy).not.toHaveBeenCalled();
+
+      networkManager.setForcedOffline(false);
+      resetNetworkStatusForTesting();
     });
   });
 });

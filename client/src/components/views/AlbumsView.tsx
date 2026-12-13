@@ -49,6 +49,8 @@ export default function AlbumsView({ viewMode = 'grid' }: { viewMode?: 'grid' | 
   const [hasMore, setHasMore] = useState(() => initialCache ? initialCache.hasMore : true);
   const [loadingMore, setLoadingMore] = useState(false);
   const virtuosoRef = useRef<any>(null);
+  const loadInitialRef = useRef<((isBackground?: boolean) => Promise<void>) | null>(null);
+  const prevOfflineRef = useRef(isOffline);
 
   useEffect(() => {
     let isMounted = true;
@@ -98,6 +100,7 @@ export default function AlbumsView({ viewMode = 'grid' }: { viewMode?: 'grid' | 
         if (isMounted) setLoading(false);
       }
     };
+    loadInitialRef.current = loadInitial;
     loadInitial(false);
     const unsubscribe = subscribeLibraryInvalidation(() => {
       if (isMounted) {
@@ -106,9 +109,19 @@ export default function AlbumsView({ viewMode = 'grid' }: { viewMode?: 'grid' | 
     });
     return () => {
       isMounted = false;
+      loadInitialRef.current = null;
       unsubscribe();
     };
   }, [role]);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline && (albums.length === 0 || !hasMore)) {
+      cachedAlbumsData = null;
+      void loadInitialRef.current?.(albums.length > 0);
+    }
+  }, [isOffline]);
 
   const loadMoreAlbums = async () => {
     if (loadingMore || !hasMore || loading) return;

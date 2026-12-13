@@ -449,6 +449,10 @@
     "unknown_album": "Unknown Album"
   },
   "views": {
+    "offline_title": "No network connection",
+    "offline_desc": "Check your internet connection and try again",
+    "album_load_error": "Failed to load album",
+    "album_load_error_desc": "Check your connection to the server and try again",
     "loading_albums": "Loading albums...",
     "albums": "Albums",
     "downloads": "Downloads",
@@ -659,6 +663,7 @@
     "hide_password": "Hide password"
   },
   "common": {
+    "retry": "Retry",
     "toggle_menu": "Toggle menu",
     "search_not_found": "Nothing found for",
     "jam_session": "Jam Session",
@@ -905,6 +910,9 @@
   "empty_state": {
     "title": "It's empty here",
     "description": "Add music to the server or download for offline"
+  },
+  "network": {
+    "offline_toast": "No network connection. Working in offline mode"
   },
   "update": {
     "available": "Update Available",

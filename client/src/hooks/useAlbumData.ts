@@ -1,64 +1,137 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { getAlbumFull, getCoverArtUrl, starItem, unstarItem, setItemRating, getSimilarSongs } from '../api/subsonic';
 import { usePlayerStore } from '../store/playerStore';
 import { extractDominantColor } from '../utils/colorExtractor';
 import { useSettingsStore } from '../store/settingsStore';
 import { useDownloadStore } from '../store/downloadStore';
+import { useNetworkStatus } from './useNetworkStatus';
+import { subscribeLibraryInvalidation } from '../utils/libraryCache';
 import { toast } from 'sonner';
 import i18n from '../i18n';
 
 export function useAlbumData(id: string | undefined, observerTarget: React.RefObject<HTMLDivElement | null>) {
   const [album, setAlbum] = useState<any>(null);
+  const [loading, setLoading] = useState<boolean>(Boolean(id));
+  const [error, setError] = useState<string | null>(null);
   const [dominantColor, setDominantColor] = useState<string>('#181818');
   const [visibleCount, setVisibleCount] = useState(50);
   const [isAddedToQueue, setIsAddedToQueue] = useState(false);
   const [isRadioLoading, setIsRadioLoading] = useState(false);
+
+  const { isOffline } = useNetworkStatus();
+  const albumRef = useRef<any>(null);
+  const requestIdRef = useRef(0);
+  const prevOfflineRef = useRef(isOffline);
   
   const { setQueueAndPlay, playNext, addToQueue, likedAlbumIds, toggleAlbumLike, setIsProcessing } = usePlayerStore();
 
+  const loadAlbum = useCallback(async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
+    const reqId = ++requestIdRef.current;
+    if (!albumRef.current) {
+      setLoading(true);
+    }
+    setError(null);
+
+    const tryDownloadFallback = () => {
+      const { downloads } = useDownloadStore.getState();
+      const downloadedAlbum = downloads[id];
+      if (!downloadedAlbum) return null;
+      const childTracks = Object.values(downloads).filter(
+        d => d.type === 'track' && (d.albumId === id || d.album === downloadedAlbum.name)
+      );
+      return {
+        id: downloadedAlbum.id,
+        name: downloadedAlbum.name,
+        title: downloadedAlbum.name,
+        artist: downloadedAlbum.artist || 'Unknown Artist',
+        coverArt: downloadedAlbum.localCoverArtUri || downloadedAlbum.coverArt,
+        songCount: childTracks.length,
+        duration: childTracks.reduce((acc, t) => acc + (t.duration || 0), 0),
+        song: childTracks.map(t => ({
+          id: t.id,
+          title: t.name,
+          artist: t.artist || downloadedAlbum.artist,
+          album: downloadedAlbum.name,
+          albumId: id,
+          coverArt: t.localCoverArtUri || downloadedAlbum.localCoverArtUri || t.coverArt,
+          duration: t.duration || 0,
+          bitRate: (t as any).bitRate,
+          suffix: (t as any).suffix,
+          year: (t as any).year || (downloadedAlbum as any).year
+        }))
+      };
+    };
+
+    try {
+      const data = await getAlbumFull(id);
+      if (requestIdRef.current !== reqId) return;
+      if (data) {
+        albumRef.current = data;
+        setAlbum(data);
+        setError(null);
+        const coverUrl = getCoverArtUrl(data.coverArt || data.id, 600);
+        extractDominantColor(coverUrl).then(color => {
+          if (requestIdRef.current === reqId) {
+            setDominantColor(color);
+          }
+        });
+      } else {
+        const fallback = tryDownloadFallback();
+        if (fallback) {
+          albumRef.current = fallback;
+          setAlbum(fallback);
+          setError(null);
+        } else if (!albumRef.current) {
+          setError(i18n.t('views.album_load_error', 'Не удалось загрузить альбом'));
+        }
+      }
+    } catch (err: any) {
+      if (requestIdRef.current !== reqId) return;
+      console.error('Failed to fetch full album online, falling back to download store:', err);
+      const fallback = tryDownloadFallback();
+      if (fallback) {
+        albumRef.current = fallback;
+        setAlbum(fallback);
+        setError(null);
+      } else if (!albumRef.current) {
+        setError(err?.message || i18n.t('views.album_load_error', 'Не удалось загрузить альбом'));
+      }
+    } finally {
+      if (requestIdRef.current === reqId) {
+        setLoading(false);
+      }
+    }
+  }, [id]);
+
+  useEffect(() => {
+    albumRef.current = null;
+    setAlbum(null);
+    setError(null);
+    setLoading(Boolean(id));
+    void loadAlbum();
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [id, loadAlbum]);
+
   useEffect(() => {
     if (!id) return;
-    getAlbumFull(id)
-      .then(data => {
-        setAlbum(data);
-        if (data) {
-          const coverUrl = getCoverArtUrl(data.coverArt || data.id, 600);
-          extractDominantColor(coverUrl).then(setDominantColor);
-        }
-      })
-      .catch(err => {
-        console.error('Failed to fetch full album online, falling back to download store:', err);
-        const { downloads } = useDownloadStore.getState();
-        const downloadedAlbum = downloads[id];
-        if (downloadedAlbum) {
-          const childTracks = Object.values(downloads).filter(
-            d => d.type === 'track' && (d.albumId === id || d.album === downloadedAlbum.name)
-          );
-          const fallbackAlbum = {
-            id: downloadedAlbum.id,
-            name: downloadedAlbum.name,
-            title: downloadedAlbum.name,
-            artist: downloadedAlbum.artist || 'Unknown Artist',
-            coverArt: downloadedAlbum.localCoverArtUri || downloadedAlbum.coverArt,
-            songCount: childTracks.length,
-            duration: childTracks.reduce((acc, t) => acc + (t.duration || 0), 0),
-            song: childTracks.map(t => ({
-              id: t.id,
-              title: t.name,
-              artist: t.artist || downloadedAlbum.artist,
-              album: downloadedAlbum.name,
-              albumId: id,
-              coverArt: t.localCoverArtUri || downloadedAlbum.localCoverArtUri || t.coverArt,
-              duration: t.duration || 0,
-              bitRate: (t as any).bitRate,
-              suffix: (t as any).suffix,
-              year: (t as any).year || (downloadedAlbum as any).year
-            }))
-          };
-          setAlbum(fallbackAlbum);
-        }
-      });
-  }, [id]);
+    return subscribeLibraryInvalidation(() => {
+      void loadAlbum();
+    });
+  }, [id, loadAlbum]);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline && id) {
+      void loadAlbum();
+    }
+  }, [isOffline, id, loadAlbum]);
 
   useEffect(() => {
     if (!album) return;
@@ -195,6 +268,9 @@ export function useAlbumData(id: string | undefined, observerTarget: React.RefOb
 
   return {
     album,
+    loading,
+    error,
+    retry: loadAlbum,
     dominantColor,
     visibleCount,
     isLiked,

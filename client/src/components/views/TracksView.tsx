@@ -56,6 +56,9 @@ export default function TracksView() {
   const regularTracksRef = useRef<any[]>(initialCache?.tracks || []);
   const regularHasMoreRef = useRef<boolean>(initialCache?.hasMore ?? true);
   const isFilterModeRef = useRef<boolean>(false);
+  const loadInitialTracksRef = useRef<((isBackground?: boolean) => Promise<void>) | null>(null);
+  const loadSidebarFiltersRef = useRef<(() => void) | null>(null);
+  const prevOfflineRef = useRef(isOffline);
 
   const baseTracks = useMemo(() => {
     let result = tracks;
@@ -245,6 +248,9 @@ export default function TracksView() {
         .catch(() => {});
     };
 
+    loadInitialTracksRef.current = loadInitialTracks;
+    loadSidebarFiltersRef.current = loadSidebarFilters;
+
     void loadInitialTracks(false);
     loadSidebarFilters();
 
@@ -257,9 +263,23 @@ export default function TracksView() {
 
     return () => {
       cancelled = true;
+      loadInitialTracksRef.current = null;
+      loadSidebarFiltersRef.current = null;
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline) {
+      cachedTracksData = null;
+      void loadInitialTracksRef.current?.(tracks.length > 0);
+      if (globalArtists.length === 0 || globalAlbums.length === 0) {
+        loadSidebarFiltersRef.current?.();
+      }
+    }
+  }, [isOffline]);
 
   // Server-side filter fetch on artist or album filter selection
   useEffect(() => {

@@ -92,6 +92,9 @@ export default function MainContent() {
 
   const { isOffline } = useNetworkStatus();
   const { activeFilter } = useUIStore();
+  const isOfflineRef = useRef(isOffline);
+  isOfflineRef.current = isOffline;
+  const prevOfflineRef = useRef(isOffline);
 
   const isOfflineMode = isOffline || activeFilter === 'Downloaded' || activeFilter === 'Offline';
 
@@ -120,6 +123,13 @@ export default function MainContent() {
   }, [isOfflineMode]);
 
   const loadContent = () => {
+    if (isOfflineRef.current) {
+      setAlbumsSettled(true);
+      setRecentSettled(true);
+      setGenresSettled(true);
+      return;
+    }
+
     const currentEpoch = getLibraryCacheEpoch();
     const isCacheValidForCurrentEpoch = cachedMainContent?.epoch === currentEpoch;
 
@@ -215,6 +225,15 @@ export default function MainContent() {
     };
   }, []);
 
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = isOffline;
+    if (wasOffline && !isOffline && (albums.length === 0 || recentTracks.length === 0 || genres.length === 0)) {
+      cachedMainContent = null;
+      loadContent();
+    }
+  }, [isOffline]);
+
   // On mobile UA, Android WebView, or screen <= 768px, always render MobileMainContent
   const effectiveIsMobile = isMobile || isMobileDevice();
 
@@ -253,7 +272,7 @@ export default function MainContent() {
             />
           </div>
           <div className="animate-home-section" style={{ animationDelay: '70ms' }}>
-            {!genresSettled && displayGenres.length === 0 ? (
+            {!isOfflineMode && !genresSettled && displayGenres.length === 0 ? (
               <div className="mb-10 flex flex-col gap-4">
                 <div className="flex items-center justify-between">
                   <Skeleton className="h-7 w-52" />
