@@ -346,6 +346,10 @@ export class WebAudioPipeline implements IWebAudioPipeline {
         await this.resume();
     }
 
+    public isSuspended(): boolean {
+        return this.context.state === 'suspended' || (this.context.state as string) === 'interrupted';
+    }
+
     public getFrequencyData(array: any): void {
         this.analyserNode.getByteFrequencyData(array);
     }

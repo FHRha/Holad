@@ -1,14 +1,16 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getPlaylists, createPlaylist, updatePlaylist, getPlaylist, deletePlaylist } from '../api/subsonic';
+import { useAuthStore } from '../store/authStore';
 
 export function useBookmark(trackId: string | undefined) {
   const { t } = useTranslation();
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [bookmarkPlaylistId, setBookmarkPlaylistId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!trackId) return;
+    if (!trackId || !isAuthenticated) return;
     const checkBookmark = async () => {
       try {
         const playlists = await getPlaylists();

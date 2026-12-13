@@ -390,21 +390,25 @@ export default function JamLayout() {
               <TopBar />
             </div>
             <div className="flex-1 overflow-hidden flex flex-col relative hide-scrollbar">
-              <Routes>
-                <Route path="/" element={<Navigate to={isStandalone ? (isValidStandaloneTrack ? `/jam/track/${trackId}` : isValidStandaloneAlbum ? `/jam/album/${albumId}` : isValidStandalonePlaylist ? `/jam/playlist/${playlistId}` : '/jam/albums') : `/jam/albums?room=${roomToJoin}`} replace />} />
-                <Route path="/albums" element={<AlbumsView />} />
-                <Route path="/artists" element={<ArtistsView />} />
-                <Route path="/artist/:id" element={<ArtistView />} />
-                <Route path="/library/artist/:id" element={<ArtistView />} />
-                <Route path="/tracks" element={<TracksView />} />
-                <Route path="/track/:id" element={<TracksView />} />
-                <Route path="/library/track/:id" element={<TracksView />} />
-                <Route path="/album/:id" element={<AlbumView />} />
-                <Route path="/library/album/:id" element={<AlbumView />} />
-                <Route path="/playlist/:id" element={<PlaylistDetailView />} />
-                <Route path="/library/playlist/:id" element={<PlaylistDetailView />} />
-                <Route path="*" element={<MainContent />} />
-              </Routes>
+              {isStandalone ? (
+                <div className="flex-1 bg-background" />
+              ) : (
+                <Routes>
+                  <Route path="/" element={<Navigate to={`/jam/albums?room=${roomToJoin}`} replace />} />
+                  <Route path="/albums" element={<AlbumsView />} />
+                  <Route path="/artists" element={<ArtistsView />} />
+                  <Route path="/artist/:id" element={<ArtistView />} />
+                  <Route path="/library/artist/:id" element={<ArtistView />} />
+                  <Route path="/tracks" element={<TracksView />} />
+                  <Route path="/track/:id" element={<TracksView />} />
+                  <Route path="/library/track/:id" element={<TracksView />} />
+                  <Route path="/album/:id" element={<AlbumView />} />
+                  <Route path="/library/album/:id" element={<AlbumView />} />
+                  <Route path="/playlist/:id" element={<PlaylistDetailView />} />
+                  <Route path="/library/playlist/:id" element={<PlaylistDetailView />} />
+                  <Route path="*" element={<MainContent />} />
+                </Routes>
+              )}
             </div>
           </div>
         </div>

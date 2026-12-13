@@ -327,6 +327,16 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                 this.transitionManager.abortActiveTransition(activeDeck, standbyDeck, this.pipeline || undefined, this.activeIndex, this.volume * this.volumeMultiplier);
                 await activeDeck.load(streamUrl, position);
                 if (this.playToken !== currentToken || !this.isPlaying) return;
+
+                this.emit('timeupdate', position, this.deckTrackIds[this.activeIndex]);
+                this.emit('durationchange', trackDuration || activeDeck.getDuration() || 0);
+
+                if (this.pipeline?.isSuspended?.()) {
+                    const err = new Error('AudioContext suspended due to autoplay policy');
+                    err.name = 'NotAllowedError';
+                    throw err;
+                }
+
                 await activeDeck.play();
                 if (this.pipeline && !activeDeck.isTainted) {
                     this.pipeline.setDeckGain(this.activeIndex, 1.0, 0);
@@ -336,8 +346,6 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
                 }
                 this.isPreparingPlayback = false;
                 this.hasPreloadedCurrentTrack = false;
-                this.emit('timeupdate', position, this.deckTrackIds[this.activeIndex]);
-                this.emit('durationchange', trackDuration || activeDeck.getDuration() || 0);
             }
         } catch (err: any) {
             this.isPlaying = false;
