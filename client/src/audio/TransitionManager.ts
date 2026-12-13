@@ -112,19 +112,23 @@ export class TransitionManager {
             await incomingDeck.play();
         } catch (e) {
             console.warn('Crossfade incoming deck play error:', e);
-            
+            outgoingDeck.pause();
+
             if (usePipeline) {
-                pipeline.setDeckGain(outgoingIndex, 1.0, 0);
-                pipeline.setDeckGain(incomingIndex, 0.0, 0);
+                pipeline.setDeckGain(outgoingIndex, 0.0, 0);
+                pipeline.setDeckGain(incomingIndex, 1.0, 0);
             } else {
-                outgoingDeck.setVolume(1.0 * masterVolume);
+                outgoingDeck.setVolume(0);
                 // oxlint-disable-next-line
-                incomingDeck.setVolume(0.0 * masterVolume);
+                incomingDeck.setVolume(1.0 * masterVolume);
             }
-            
+
             if (this.abortController) {
                 this.abortController.abort();
             }
+            this.isTransitioning = false;
+            this.abortController = null;
+            throw e;
         }
 
         if (signal.aborted) {
