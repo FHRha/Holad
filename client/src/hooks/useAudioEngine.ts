@@ -363,7 +363,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       el0.addEventListener('seeked', onSeeked);
       el1.addEventListener('seeked', onSeeked);
     }
-  }, [audioRefs, setAudioElement, audioBackend]);
+  }, [audioRefs, setAudioElement, audioBackend, Boolean(currentTrack)]);
 
   // Sync settings with AudioEngine
   const settings = useSettingsStore(

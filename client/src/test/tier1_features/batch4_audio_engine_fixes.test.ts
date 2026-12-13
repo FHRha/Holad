@@ -263,4 +263,62 @@ describe('Batch 4: useAudioEngine queue clear, Jam follower autoplay, and track/
 
     expect(mockEngine.playTrack).toHaveBeenCalledTimes(2);
   });
+
+  it('initializes AudioEngine when audio refs mount after initial empty queue (standalone share links) and plays track 2+', () => {
+    const t1 = { ...createMockTrack('share-1', 'Share Track 1', 180), streamUrl: 'https://example.com/share-1' };
+    const t2 = { ...createMockTrack('share-2', 'Share Track 2', 190), streamUrl: 'https://example.com/share-2' };
+
+    setMockTrackSourceState({ src: '', trackId: undefined, isLoading: false, isAvailable: false });
+    usePlayerStore.setState({
+      queue: [],
+      currentIndex: -1,
+      isPlaying: false,
+      playActionId: 0,
+      isSessionHydrated: false,
+    });
+
+    // Initially BottomPlayer returns null while JamLayout fetches album, so audioRefs are null
+    const refs: [any, any] = [{ current: null }, { current: null }];
+    const { rerender } = renderHook(
+      ({ track }) => useAudioEngine(refs, track),
+      { initialProps: { track: undefined as any } }
+    );
+
+    expect(mockEngine.initialize).not.toHaveBeenCalled();
+
+    // Album arrives: BottomPlayer renders <audio> elements and currentTrack becomes t1 (paused)
+    const el0 = createMockAudioElement();
+    const el1 = createMockAudioElement();
+    refs[0].current = el0;
+    refs[1].current = el1;
+    setMockTrackSourceState({ src: t1.streamUrl, trackId: t1.id, isLoading: false, isAvailable: true });
+
+    act(() => {
+      usePlayerStore.setState({
+        queue: [t1, t2],
+        currentIndex: 0,
+        isPlaying: false,
+        isSessionHydrated: true,
+      });
+      rerender({ track: t1 });
+    });
+
+    expect(mockEngine.initialize).toHaveBeenCalledWith([el0, el1]);
+
+    // User clicks Play on track 1
+    act(() => {
+      usePlayerStore.setState({ isPlaying: true, playActionId: 1 });
+      rerender({ track: t1 });
+    });
+
+    // Switch to track 2 while playing -> must call playTrack for track 2
+    mockEngine.playTrack.mockClear();
+    setMockTrackSourceState({ src: t2.streamUrl, trackId: t2.id, isLoading: false, isAvailable: true });
+    act(() => {
+      usePlayerStore.setState({ currentIndex: 1, isPlaying: true, playActionId: 2 });
+      rerender({ track: t2 });
+    });
+
+    expect(mockEngine.playTrack).toHaveBeenCalledWith(t2, expect.objectContaining({ startTime: 0 }));
+  });
 });
