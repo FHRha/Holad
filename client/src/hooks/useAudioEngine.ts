@@ -537,7 +537,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           effectiveIsAvailable = true;
         } else {
           if (prevTrackIdRef.current !== currentTrack.id) {
-            engineRef.current.pause();
+            if (isNativeAudio || !effectiveSettings.isCrossfadeEnabled || !usePlayerStore.getState().isPlaying) {
+              engineRef.current.pause();
+            }
           }
           return;
         }
@@ -615,7 +617,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     if (isActivelyPlaying && isActiveDevice && !isSpeakerDj) {
       const isNativeAudio = isTauri() && audioBackend !== 'web';
       const activeDeckIdx = engineRef.current.getActiveDeckIndex();
-      const shouldCrossfade = isCrossfade && wasPlayingEngine && !didDeviceBecomeActive && !isMidTransition;
+      const activeDeckEl = audioRefs[activeDeckIdx]?.current;
+      const isEnginePlayingNow = engineRef.current.getState() === 'playing' || (activeDeckEl ? !activeDeckEl.paused : false);
+      const shouldCrossfade = isCrossfade && wasPlayingEngine && isEnginePlayingNow && !didDeviceBecomeActive && !isMidTransition;
       const nextDeckIdx = (!isNativeAudio && shouldCrossfade ? (1 - activeDeckIdx) : activeDeckIdx) as 0 | 1;
       setActiveIndex(nextDeckIdx);
       if (!isNativeAudio) {
