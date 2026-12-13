@@ -332,7 +332,7 @@ export default function JamLayout() {
         })();
       }
     }
-  }, [trackId, albumId, playlistId, searchQueue, roomToJoin, setQueueAndPlay, navigate, location.pathname]);
+  }, [trackId, albumId, playlistId, searchQueue, roomToJoin, setQueueAndPlay, navigate, location.pathname, isCheckingDemo]);
 
   // Handle unmounting of JamLayout (leaving /jam/ routes entirely)
   useEffect(() => {
