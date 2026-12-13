@@ -40,9 +40,18 @@ export const getStreamUrl = (id: string, options?: { preloadChunk?: boolean }) =
   const chunkParam = options?.preloadChunk ? '&preloadChunk=65536' : '';
 
   if (!isAuthenticated) {
+    const guestFormat =
+      (typeof window !== 'undefined' && (window as any).__HOLAD_GUEST_STREAM_FORMAT__) || 'raw';
+    const guestBitRate =
+      (typeof window !== 'undefined' && (window as any).__HOLAD_GUEST_STREAM_BITRATE__) || '';
+    let guestFormatParam = `format=${encodeURIComponent(guestFormat)}`;
+    if (guestFormat !== 'raw') {
+      const br = guestBitRate || (guestFormat === 'opus' ? '256' : '');
+      if (br) guestFormatParam += `&maxBitRate=${encodeURIComponent(br)}`;
+    }
     const guestToken = getGuestToken();
     const gtParam = guestToken ? `&gt=${encodeURIComponent(guestToken)}` : '';
-    return `${proxyUrl}/api/stream/${id}?${formatParam}${chunkParam}${gtParam}`;
+    return `${proxyUrl}/api/stream/${id}?${guestFormatParam}${chunkParam}${gtParam}`;
   }
 
   // On native Tauri clients (Desktop or Mobile) or when targetServerUrl is set without a web proxy,

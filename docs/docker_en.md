@@ -90,6 +90,8 @@ docker compose up -d
 | `PUID` | `1000` | Host user ID for proper file ownership in `./data` |
 | `PGID` | `1000` | Host group ID for proper file ownership in `./data` |
 | `BASE_PATH` | `/` | Web client URL base path. Defaults to `/` (root of domain). Set to `/Holad/` or any subpath if hosting behind a reverse proxy subfolder |
+| `GUEST_STREAM_FORMAT` | `raw` | Audio stream format for unauthenticated Jam listeners and share links. Defaults to `raw` (original audio without transcoding for instant start and seeking). Can be set to `opus`, `mp3`, etc. |
+| `GUEST_STREAM_BITRATE` | *(empty)* | Bitrate in kbps for transcoded guest streams (e.g., `256` or `192`). Ignored when `GUEST_STREAM_FORMAT=raw` |
 | `ENCRYPTION_KEY` | *(auto)* | Master AES-256-GCM key used for encrypting credentials. If omitted, automatically generated and persisted in `/data/.encryption_key` |
 | `BACKUP_ENABLED` | `false` | Enable automated non-blocking SQLite WAL online backups |
 | `BACKUP_PATH` | `/data/backups` | Directory inside the volume where backups are stored |

@@ -740,8 +740,10 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         return;
       }
 
-      // Defer loading standby audio stream when paused to idle callback so critical page rendering (FCP, LCP, fonts) has 100% network priority
-      const preloadAudioSrc = effectiveAudioSrc.includes('/api/stream/') && !effectiveAudioSrc.includes('preloadChunk=')
+      // For raw streams, let <audio preload="metadata"> use native Range requests without truncating to 64KB,
+      // so pressing Play resumes immediately from the same stream without reloading from scratch.
+      const isRawStream = effectiveAudioSrc.includes('format=raw');
+      const preloadAudioSrc = !isRawStream && effectiveAudioSrc.includes('/api/stream/') && !effectiveAudioSrc.includes('preloadChunk=')
         ? `${effectiveAudioSrc}&preloadChunk=65536`
         : effectiveAudioSrc;
       const deck = (engineRef.current as any).getActiveDeck?.();
@@ -1338,9 +1340,13 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     const handleBuffering = (isBuffering: boolean) => {
       if (isBuffering && usePlayerStore.getState().isPlaying && isActiveDevice) {
         if (!bufferingWatchdogRef.current) {
+          const bufferedAtStart = engine.getBufferedPercent?.(duration || currentTrack.duration) ?? 0;
           bufferingWatchdogRef.current = setTimeout(() => {
             bufferingWatchdogRef.current = null;
+            const bufferedNow = engine.getBufferedPercent?.(duration || currentTrack.duration) ?? 0;
+            const bufferGrowing = bufferedNow > bufferedAtStart + 1;
             if (
+              !bufferGrowing &&
               usePlayerStore.getState().isPlaying &&
               isActiveDeviceRef.current &&
               Date.now() - lastTimeUpdateAtRef.current >= 11500

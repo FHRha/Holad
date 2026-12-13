@@ -56,6 +56,11 @@ const normalizedBase = (rawBasePath === '/' || rawBasePath === '')
   ? ''
   : (rawBasePath.startsWith('/') ? rawBasePath : `/${rawBasePath}`).replace(/\/$/, '');
 
+const rawGuestStreamFormat = (process.env.GUEST_STREAM_FORMAT || 'raw').trim();
+const guestStreamFormat = /^[a-zA-Z0-9_-]{1,16}$/.test(rawGuestStreamFormat) ? rawGuestStreamFormat : 'raw';
+const rawGuestStreamBitRate = (process.env.GUEST_STREAM_BITRATE || '').trim();
+const guestStreamBitRate = /^\d{2,4}$/.test(rawGuestStreamBitRate) ? rawGuestStreamBitRate : '';
+
 const app: Express = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -2450,8 +2455,12 @@ app.get(streamRoutes, async (req, res) => {
   await executeWithFailover(req, res,
     (account) => {
       const authParams = getSubsonicAuthParams(account);
-      const streamFormat = format ? `&format=${encodeURIComponent(format as string)}` : '&format=opus';
-      const streamBitRate = maxBitRate ? `&maxBitRate=${encodeURIComponent(maxBitRate as string)}` : (format === 'opus' || !format ? '&maxBitRate=256' : '');
+      const effectiveFormat = typeof format === 'string' && format.trim() ? format.trim() : guestStreamFormat;
+      const streamFormat = `&format=${encodeURIComponent(effectiveFormat)}`;
+      const effectiveBitRate = typeof maxBitRate === 'string' && maxBitRate.trim()
+        ? maxBitRate.trim()
+        : (effectiveFormat === 'raw' ? '' : (guestStreamBitRate || (effectiveFormat === 'opus' ? '256' : '')));
+      const streamBitRate = effectiveBitRate ? `&maxBitRate=${encodeURIComponent(effectiveBitRate)}` : '';
       return `${account.url.replace(/\/$/, '')}/rest/stream?id=${id}&${authParams}${streamFormat}${streamBitRate}&estimateContentLength=true`;
     },
     async (response) => {
@@ -3388,7 +3397,7 @@ if (fs.existsSync(clientPath)) {
     try {
       let html = fs.readFileSync(path.join(clientPath, 'index.html'), 'utf8');
       const baseHref = normalizedBase ? `${normalizedBase}/` : '/';
-      const scriptInjection = `<script>window.__HOLAD_BASE_PATH__ = ${JSON.stringify(normalizedBase)};</script>`;
+      const scriptInjection = `<script>window.__HOLAD_BASE_PATH__ = ${JSON.stringify(normalizedBase)};window.__HOLAD_GUEST_STREAM_FORMAT__ = ${JSON.stringify(guestStreamFormat)};window.__HOLAD_GUEST_STREAM_BITRATE__ = ${JSON.stringify(guestStreamBitRate)};</script>`;
       if (html.includes('<base ')) {
         html = html.replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${baseHref}" />\n    ${scriptInjection}`);
       } else {

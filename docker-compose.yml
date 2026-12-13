@@ -17,6 +17,9 @@ services:
       - PORT=4000
       # [Optional] Web client base path (default: /). Set to /Holad/ or any subpath if hosting behind reverse proxy subpath.
       - BASE_PATH=/
+      # [Optional] Audio stream format for Jam guests and share links (default: raw). Set to opus/mp3 for transcoding.
+      - GUEST_STREAM_FORMAT=raw
+      # - GUEST_STREAM_BITRATE=256
       # [Optional] Master AES-256-GCM encryption key.
       # If omitted, a persistent key is automatically generated and saved in /data/.encryption_key
       # - ENCRYPTION_KEY=replace_with_a_secure_random_key

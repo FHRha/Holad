@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react';
 import { getSimilarSongs, getCoverArtUrl } from '../api/subsonic';
 import type { Track } from '../store/playerStore';
+import { useAuthStore } from '../store/authStore';
 
 export function useSimilarTracks(trackId: string | undefined) {
+  const isAuthenticated = useAuthStore(s => s.isAuthenticated);
   const [similarTracks, setSimilarTracks] = useState<Track[]>([]);
 
   useEffect(() => {
-    if (trackId) {
+    if (trackId && isAuthenticated) {
       getSimilarSongs(trackId).then(songs => {
         const mapped = songs.map(t => ({
           id: t.id,
@@ -25,7 +27,7 @@ export function useSimilarTracks(trackId: string | undefined) {
     } else {
       setSimilarTracks([]);
     }
-  }, [trackId]);
+  }, [trackId, isAuthenticated]);
 
   return { similarTracks };
 }
