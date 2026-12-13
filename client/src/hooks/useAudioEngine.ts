@@ -877,6 +877,16 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         if (!prevIsPlayingRef.current) {
           cancelStandbyPreload();
           triggerAudioSessionSync();
+          if (currentTrack && engineRef.current.getActiveTrackId() !== currentTrack.id) {
+            const fallbackSrc =
+              audioSrcRef.current ||
+              currentTrack.streamUrl ||
+              currentTrack.src ||
+              (!isOffline() ? getStreamUrl(currentTrack.id) : '');
+            if (fallbackSrc) {
+              engineRef.current.setCurrentTrack?.({ ...currentTrack, streamUrl: fallbackSrc, src: fallbackSrc });
+            }
+          }
           engineRef.current.resume().then(() => {
             triggerAudioSessionSync();
           }).catch((e) => {
@@ -959,11 +969,12 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     const handleInteraction = () => {
       if (isTauri() && useSettingsStore.getState().audioBackend !== 'web') return;
       engineRef.current.getWebAudioPipeline()?.unlockContext();
-      // Force unlock empty HTML Audio elements on mobile by playing and immediately pausing silent WAV,
-      // but NEVER touch or pause audioRefs[0] if playback is actively starting or a track is already loaded.
+      // Force unlock empty HTML Audio elements only on mobile when queue is empty,
+      // so desktop clicks never overwrite src with data:audio/wav or trigger CSP warnings.
       const pState = usePlayerStore.getState();
       const engState = engineRef.current.getState();
-      const isPlaybackStartingOrActive = pState.isPlaying || engState === 'playing' || engState === 'loading';
+      const isPlaybackStartingOrActive =
+        !isMobilePlatform() || pState.queue.length > 0 || pState.isPlaying || engState === 'playing' || engState === 'loading';
       const silentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
       if (!isPlaybackStartingOrActive && audioRefs[0].current && audioRefs[0].current.paused && !audioRefs[0].current.src) {
         audioRefs[0].current.src = silentWav;
