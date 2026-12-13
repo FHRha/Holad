@@ -536,7 +536,10 @@ export function useAppInitialization() {
               repeatMode: currentStore.repeatMode,
               updatedAt: Date.now()
             }).then(() => {
-              currentStore.setHasActiveOfflinePlayback(false);
+              const latestHolad = useHoladStore.getState();
+              if (latestHolad.socket?.connected) {
+                currentStore.setHasActiveOfflinePlayback(false);
+              }
               currentStore.setIsSessionHydrated(true);
             }).catch(() => {});
           }

@@ -417,6 +417,8 @@
     "connecting": "Connecting...",
     "connection_failed": "Connection failed",
     "retry": "Retry",
+    "offline_pending_badge": "Checking connection...",
+    "primary_device_offline_pending": "{{device}} disconnected from Holad Connect, but is still marked as primary. Wait for the check to finish or switch the primary device manually.",
     "info": {
       "year": "Year",
       "format": "Format",

@@ -27,6 +27,7 @@ export interface HoladDevice {
   id: string;
   name: string;
   socketId: string;
+  isOfflinePending?: boolean;
 }
 
 export interface HoladRoom {
@@ -135,6 +136,6 @@ export interface ConnectSocketHandlerOptions {
   getNavidromeAccounts?: () => NavidromeAccountLike[];
   setNavidromeAccounts?: (accounts: NavidromeAccountLike[]) => void;
   getNavidromeCandidates?: (authUrl?: string, dbUrl?: string) => string[];
-  isTargetServerAllowed?: (urlString: string) => boolean;
+  isTargetServerAllowed?: (urlString: string, allowedHost?: string) => boolean;
   registerUserPresence?: (socket: any, userId: string, username: string, tag: string) => void;
 }

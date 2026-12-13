@@ -8,9 +8,11 @@ import type {
 
 export class ConnectRoomManager {
   public static readonly GRACE_PERIOD_MS = 45000;
+  public static readonly MAX_LEASE_EXTENSION_MS = 30 * 60 * 1000;
 
   private holadRooms = new Map<string, HoladRoom>();
   private holadGraceTimers = new Map<string, NodeJS.Timeout>();
+  private graceExpireCallbacks = new Map<string, () => void>();
   private saveDebounceTimers = new Map<string, NodeJS.Timeout>();
   private lastClientVersion = new Map<string, number>();
 
@@ -181,6 +183,7 @@ export class ConnectRoomManager {
 
   public deleteRoom(roomId: string): boolean {
     this.persistPlaybackStateNow(roomId);
+    this.clearRoomGraceTimers(roomId);
     this.lastClientVersion.delete(roomId);
     return this.holadRooms.delete(roomId);
   }
@@ -195,6 +198,7 @@ export class ConnectRoomManager {
 
   public clearGraceTimer(roomId: string, deviceId: string): boolean {
     const key = this.getTimerKey(roomId, deviceId);
+    this.graceExpireCallbacks.delete(key);
     const timer = this.holadGraceTimers.get(key);
     if (timer) {
       clearTimeout(timer);
@@ -210,6 +214,7 @@ export class ConnectRoomManager {
       if (key.startsWith(prefix)) {
         clearTimeout(timer);
         this.holadGraceTimers.delete(key);
+        this.graceExpireCallbacks.delete(key);
       }
     }
   }
@@ -224,8 +229,10 @@ export class ConnectRoomManager {
     if (this.holadGraceTimers.has(timerKey)) {
       clearTimeout(this.holadGraceTimers.get(timerKey)!);
     }
+    this.graceExpireCallbacks.set(timerKey, onExpire);
     const timer = setTimeout(() => {
       this.holadGraceTimers.delete(timerKey);
+      this.graceExpireCallbacks.delete(timerKey);
       onExpire();
     }, timeoutMs);
     this.holadGraceTimers.set(timerKey, timer);
@@ -235,10 +242,126 @@ export class ConnectRoomManager {
     const room = this.holadRooms.get(roomId);
     if (!room) return false;
     if (room.activeDeviceId === deviceId) {
-      room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;
+      room.leaseExpiresAt = Math.max(
+        room.leaseExpiresAt ?? 0,
+        Date.now() + ConnectRoomManager.GRACE_PERIOD_MS
+      );
       return true;
     }
     return false;
+  }
+
+  public renewLeaseWithDuration(
+    roomId: string,
+    deviceId: string,
+    durationMs: number,
+    onExpire?: () => void
+  ): boolean {
+    const room = this.holadRooms.get(roomId);
+    if (!room || room.activeDeviceId !== deviceId) return false;
+
+    const clampedDuration = Math.max(0, Math.min(durationMs || 0, ConnectRoomManager.MAX_LEASE_EXTENSION_MS));
+    const targetExpiresAt = Date.now() + clampedDuration + ConnectRoomManager.GRACE_PERIOD_MS;
+    room.leaseExpiresAt = Math.max(room.leaseExpiresAt ?? 0, targetExpiresAt);
+
+    const timerKey = this.getTimerKey(roomId, deviceId);
+    const cb = onExpire ?? this.graceExpireCallbacks.get(timerKey);
+    if (cb && (this.holadGraceTimers.has(timerKey) || onExpire)) {
+      const remainingMs = Math.max(ConnectRoomManager.GRACE_PERIOD_MS, room.leaseExpiresAt - Date.now());
+      this.startGracePeriod(roomId, deviceId, cb, remainingMs);
+    }
+
+    return true;
+  }
+
+  public touchRoomFromHttp(roomId: string, extraDurationMs?: number): boolean {
+    const normalizedRoom = (roomId || '').trim().toLowerCase();
+    const room = this.holadRooms.get(normalizedRoom);
+    if (!room || !room.activeDeviceId) return false;
+
+    const clampedExtra = Math.max(0, Math.min(extraDurationMs || 0, ConnectRoomManager.MAX_LEASE_EXTENSION_MS));
+    const targetExpiresAt = Date.now() + clampedExtra + ConnectRoomManager.GRACE_PERIOD_MS;
+    room.leaseExpiresAt = Math.max(room.leaseExpiresAt ?? 0, targetExpiresAt);
+
+    const timerKey = this.getTimerKey(normalizedRoom, room.activeDeviceId);
+    const cb = this.graceExpireCallbacks.get(timerKey);
+    if (cb && this.holadGraceTimers.has(timerKey)) {
+      const remainingMs = Math.max(ConnectRoomManager.GRACE_PERIOD_MS, room.leaseExpiresAt - Date.now());
+      this.startGracePeriod(normalizedRoom, room.activeDeviceId, cb, remainingMs);
+    }
+
+    return true;
+  }
+
+  public syncFromHttpPlaybackState(roomId: string, body: any): boolean {
+    const normalizedRoom = (roomId || '').trim().toLowerCase();
+    const room = this.holadRooms.get(normalizedRoom);
+    if (!room || !body || typeof body !== 'object') return false;
+
+    const activeOnlineDevice = room.activeDeviceId
+      ? room.devices.find(d => d.id === room.activeDeviceId && !d.isOfflinePending)
+      : undefined;
+
+    // Do not overwrite an online device that is currently playing
+    if (activeOnlineDevice && room.snapshot.isPlaying) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (Array.isArray(body.queue)) {
+      room.snapshot.queue = body.queue;
+    }
+    const nextIndex = body.currentIndex !== undefined ? body.currentIndex : body.current_index;
+    if (typeof nextIndex === 'number') {
+      room.snapshot.currentIndex = nextIndex;
+    }
+    const nextSongId = body.songId !== undefined ? body.songId : (body.song_id !== undefined ? body.song_id : body.trackId);
+    if (nextSongId !== undefined) {
+      room.snapshot.trackId = nextSongId ? String(nextSongId) : null;
+    }
+    if (typeof body.position === 'number') {
+      room.snapshot.positionMs = Math.max(0, Math.round(body.position * 1000));
+    } else if (typeof body.positionMs === 'number') {
+      room.snapshot.positionMs = Math.max(0, body.positionMs);
+    }
+    const nextShuffle = typeof body.isShuffled === 'boolean'
+      ? body.isShuffled
+      : (typeof body.is_shuffled === 'boolean' ? body.is_shuffled : body.isShuffle);
+    if (typeof nextShuffle === 'boolean') {
+      room.snapshot.isShuffle = nextShuffle;
+    }
+    const rawRepeat = body.repeatMode ?? body.repeat_mode;
+    if (rawRepeat === 'none' || rawRepeat === 'all' || rawRepeat === 'one') {
+      room.snapshot.repeatMode = rawRepeat;
+    } else if (rawRepeat === 'off') {
+      room.snapshot.repeatMode = 'none';
+    }
+    const qv = body.queueVersion ?? body.queue_version;
+    if (typeof qv === 'string') {
+      room.snapshot.queueVersion = qv;
+    }
+
+    room.snapshot.timestamp = now;
+    room.snapshot.version++;
+    this.lastClientVersion.set(normalizedRoom, room.snapshot.version);
+
+    if (room.cachedState) {
+      room.cachedState = {
+        ...room.cachedState,
+        trackId: room.snapshot.trackId,
+        currentIndex: room.snapshot.currentIndex,
+        queue: room.snapshot.queue,
+        positionMs: room.snapshot.positionMs,
+        currentTime: room.snapshot.positionMs / 1000,
+        isShuffle: room.snapshot.isShuffle,
+        repeatMode: room.snapshot.repeatMode,
+        queueVersion: room.snapshot.queueVersion,
+        version: room.snapshot.version,
+      };
+    }
+
+    this.touchRoomFromHttp(normalizedRoom);
+    return true;
   }
 
   private freezePlayback(room: HoladRoom): void {
@@ -263,6 +386,9 @@ export class ConnectRoomManager {
 
     // Freeze playback & fix current position
     this.freezePlayback(room);
+
+    // Clean up any offline-pending devices now that the lease has expired
+    room.devices = room.devices.filter(d => !d.isOfflinePending);
 
     // Keep activeDeviceId on the device that was listening; mark lease as expired (null)
     // so another device can take over only if the user explicitly starts playback there.
@@ -331,6 +457,7 @@ export class ConnectRoomManager {
       room.snapshot.positionMs += elapsed * rate;
     }
 
+    room.devices = room.devices.filter(d => !d.isOfflinePending || d.id === deviceId);
     room.activeDeviceId = deviceId;
     room.snapshot.activeDeviceId = deviceId;
     room.leaseExpiresAt = now + ConnectRoomManager.GRACE_PERIOD_MS;
@@ -385,7 +512,7 @@ export class ConnectRoomManager {
 
     // Allowed from activeDeviceId, initial play in room with null active device,
     // or explicit play from another device after the previous active device's lease expired offline.
-    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId));
+    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId && !d.isOfflinePending));
     const isActiveInGrace = Boolean(room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId));
     const canClaimExpiredLease = Boolean(room.activeDeviceId && !isActiveOnline && !isActiveInGrace && patch.isPlaying === true);
 
@@ -393,7 +520,8 @@ export class ConnectRoomManager {
     if (isCurrentActive) {
       // Authorized active device
     } else if ((!room.activeDeviceId && patch.isPlaying === true) || canClaimExpiredLease) {
-      room.activeDeviceId = deviceId;
+      room.devices = room.devices.filter(d => !d.isOfflinePending || d.id === deviceId);
+    room.activeDeviceId = deviceId;
       room.snapshot.activeDeviceId = deviceId;
       becameActive = true;
     } else {
@@ -531,7 +659,7 @@ export class ConnectRoomManager {
     const room = this.holadRooms.get(roomId);
     if (!room) return undefined;
 
-    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId));
+    const isActiveOnline = Boolean(room.activeDeviceId && room.devices.some(d => d.id === room.activeDeviceId && !d.isOfflinePending));
     const isActiveInGrace = Boolean(room.activeDeviceId && this.hasGraceTimer(roomId, room.activeDeviceId));
     const canClaimExpiredLease = Boolean(room.activeDeviceId && !isActiveOnline && !isActiveInGrace && state?.isPlaying === true);
 
@@ -550,7 +678,8 @@ export class ConnectRoomManager {
       this.scheduleSavePlaybackState(roomId);
       return { updated: true, becameActive: false, room };
     } else if ((!room.activeDeviceId && state.isPlaying) || canClaimExpiredLease) {
-      room.activeDeviceId = deviceId;
+      room.devices = room.devices.filter(d => !d.isOfflinePending || d.id === deviceId);
+    room.activeDeviceId = deviceId;
       room.snapshot.activeDeviceId = deviceId;
       room.leaseExpiresAt = Date.now() + ConnectRoomManager.GRACE_PERIOD_MS;
       room.lastPausedAt = null;
@@ -638,7 +767,7 @@ export class ConnectRoomManager {
     const isOtherDeviceActivelyPlaying =
       Boolean(room.activeDeviceId) &&
       room.activeDeviceId !== deviceId &&
-      room.devices.some(d => d.id === room.activeDeviceId) &&
+      room.devices.some(d => d.id === room.activeDeviceId && !d.isOfflinePending) &&
       room.snapshot.isPlaying === true;
 
     if (isOtherDeviceActivelyPlaying) {
@@ -656,6 +785,7 @@ export class ConnectRoomManager {
       });
     }
 
+    room.devices = room.devices.filter(d => !d.isOfflinePending || d.id === deviceId);
     room.activeDeviceId = deviceId;
     room.snapshot.activeDeviceId = deviceId;
 

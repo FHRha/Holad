@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import { io as Client, Socket as ClientSocket } from 'socket.io-client';
 import { ConnectRoomManager } from '../src/connect/ConnectRoomManager.js';
-import { handleConnectDisconnect } from '../src/connect/connectSocketHandler.js';
+import { handleConnectDisconnect, registerConnectSocketHandlers } from '../src/connect/connectSocketHandler.js';
 import type { PlaybackSnapshot } from '../src/connect/types.js';
 import * as database from '../src/database.js';
 import { httpServer } from '../index.js';
@@ -1008,5 +1008,114 @@ describe('Holad Connect v2 Socket Integration Tests', () => {
     const setRes = mgr.setActiveDevice('xfer_pos_room', 'dev-c');
     expect(setRes).toBeDefined();
     expect(setRes!.snapshot.positionMs).toBeGreaterThanOrEqual(prevPos + 1400);
+  });
+
+  it('keeps disconnected active device as isOfflinePending, extends lease via touchRoomFromHttp, and cleans up on expiration', () => {
+    vi.useFakeTimers();
+    try {
+      const mgr = new ConnectRoomManager();
+      mgr.addDevice('pending_room', { id: 'phone-1', name: 'Phone', socketId: 'sock-p1' });
+      mgr.addDevice('pending_room', { id: 'pc-1', name: 'PC', socketId: 'sock-pc1' });
+      mgr.updateSnapshot('pending_room', 'phone-1', {
+        trackId: 't-1',
+        isPlaying: true,
+        positionMs: 5000,
+      });
+
+      const emitted: Array<{ event: string; payload: any }> = [];
+      const mockIo = {
+        to: () => ({
+          emit: (event: string, payload: any) => {
+            emitted.push({ event, payload });
+          },
+        }),
+      } as any;
+      const mockSocket = {
+        id: 'sock-p1',
+        holadData: { roomId: 'pending_room', deviceId: 'phone-1' },
+      } as any;
+
+      handleConnectDisconnect(mockIo, mockSocket, mgr);
+
+      const room = mgr.getRoom('pending_room')!;
+      const pendingDev = room.devices.find(d => d.id === 'phone-1');
+      expect(pendingDev).toBeDefined();
+      expect(pendingDev!.isOfflinePending).toBe(true);
+      expect(pendingDev!.socketId).toBe('');
+      expect(room.activeDeviceId).toBe('phone-1');
+      expect(mgr.hasGraceTimer('pending_room', 'phone-1')).toBe(true);
+
+      // Extend lease via HTTP stream activity (e.g. 180s track)
+      const beforeTouch = Date.now();
+      const touched = mgr.touchRoomFromHttp('pending_room', 180_000);
+      expect(touched).toBe(true);
+      expect(room.leaseExpiresAt).toBeGreaterThanOrEqual(beforeTouch + 180_000 + ConnectRoomManager.GRACE_PERIOD_MS - 100);
+
+      // Advancing past standard 45s grace must NOT expire yet because stream extended it
+      vi.advanceTimersByTime(60_000);
+      expect(room.devices.some(d => d.id === 'phone-1' && d.isOfflinePending)).toBe(true);
+      expect(room.snapshot.isPlaying).toBe(true);
+
+      // Advancing past full extended lease (180s + 45s) expires and removes isOfflinePending device
+      emitted.length = 0;
+      vi.advanceTimersByTime(170_000);
+      expect(room.devices.some(d => d.id === 'phone-1')).toBe(false);
+      expect(room.snapshot.isPlaying).toBe(false);
+      expect(room.leaseExpiresAt).toBeNull();
+      expect(emitted.some(e => e.event === 'holad_devices')).toBe(true);
+      expect(emitted.some(e => e.event === 'holad_syncState')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes incomingHost from x-forwarded-host/host to isTargetServerAllowed in holad_joinRoom', async () => {
+    const mgr = new ConnectRoomManager();
+    const handlers: Record<string, Function> = {};
+    const mockIo = { to: () => ({ emit: vi.fn() }) } as any;
+    const mockSocket = {
+      id: 'sock-host-test',
+      handshake: {
+        headers: {
+          'x-forwarded-host': 'my-nas.local:4533, proxy.internal',
+          host: 'localhost:3001',
+        },
+      },
+      on: (event: string, fn: Function) => {
+        handlers[event] = fn;
+      },
+      emit: vi.fn(),
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    } as any;
+    const mockDb = {
+      getNavidromeAccounts: () => [{ url: 'http://my-nas.local:4533', user: 'alice', token: 'tok', salt: 'sal' }],
+      saveNavidromeAccount: vi.fn(),
+      getExclusions: () => [],
+      getPreferences: () => null,
+    };
+    const isTargetServerAllowed = vi.fn().mockReturnValue(true);
+
+    registerConnectSocketHandlers(mockIo, mockSocket, mockDb, mgr, {
+      isTargetServerAllowed,
+      getNavidromeCandidates: (url?: string) => (url ? [url] : []),
+    });
+
+    await handlers['holad_joinRoom']!({
+      roomId: 'alice',
+      deviceId: 'dev-host-1',
+      deviceName: 'Browser',
+      auth: {
+        user: 'alice',
+        token: 'tok',
+        salt: 'sal',
+        url: 'http://my-nas.local:4533',
+      },
+    });
+
+    expect(isTargetServerAllowed).toHaveBeenCalled();
+    for (const call of isTargetServerAllowed.mock.calls) {
+      expect(call[1]).toBe('my-nas.local');
+    }
   });
 });

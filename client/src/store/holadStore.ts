@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { io, Socket } from 'socket.io-client';
+import { toast } from 'sonner';
+import i18n from '../i18n';
 import { usePlayerStore } from './playerStore';
 import { useAudioStore } from './audioStore';
 import { useSettingsStore } from './settingsStore';
@@ -52,6 +54,25 @@ export interface HoladState {
 
 let uiTickerTimer: ReturnType<typeof setInterval> | null = null;
 let visibilityListenerAttached = false;
+let lastOfflinePendingToastAt = 0;
+const OFFLINE_PENDING_TOAST_COOLDOWN_MS = 15000;
+
+function notifyActiveDeviceOfflinePending(deviceName: string) {
+  const now = Date.now();
+  if (now - lastOfflinePendingToastAt < OFFLINE_PENDING_TOAST_COOLDOWN_MS) {
+    return;
+  }
+  lastOfflinePendingToastAt = now;
+  const fallback = `${deviceName} disconnected from Holad Connect, but is still marked as primary. Wait for the check to finish or switch the primary device manually.`;
+  const message = i18n?.t
+    ? i18n.t('player.primary_device_offline_pending', { device: deviceName, defaultValue: fallback })
+    : fallback;
+  toast.warning(message, {
+    id: 'holad-primary-offline-pending',
+    duration: 6000,
+    className: 'max-w-[calc(100vw-2rem)] sm:max-w-md break-words whitespace-normal',
+  });
+}
 
 function recalculatePassiveProgress() {
   const { snapshot, clientOffset, activeDeviceId, deviceId } = useHoladStore.getState();
@@ -307,8 +328,9 @@ export const useHoladStore = create<HoladState>((set, get) => {
           return;
         }
         const st = get();
-        if (st.activeDeviceId === st.deviceId && usePlayerStore.getState().isPlaying) {
-          usePlayerStore.getState().setHasActiveOfflinePlayback(true);
+        const ps = usePlayerStore.getState();
+        if (ps.isPlaying && ps.queue.length > 0 && (st.activeDeviceId === st.deviceId || st.activeDeviceId === null)) {
+          ps.setHasActiveOfflinePlayback(true);
         }
         scheduleReconnect(reason);
       });
@@ -333,6 +355,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
         const newActive = (data as any)?.activeDeviceId ?? null;
 
         const previousActive = get().activeDeviceId;
+        const previousDevices = get().devices;
 
         if (!hasRequestedHistory && deviceList.length > 1) {
           hasRequestedHistory = true;
@@ -342,6 +365,11 @@ export const useHoladStore = create<HoladState>((set, get) => {
 
         if (newActive && newActive !== deviceId) {
           socket!.emit('holad_requestState');
+          const nextActiveDev = deviceList.find(d => d.id === newActive);
+          const prevActiveDev = previousDevices.find(d => d.id === newActive);
+          if (nextActiveDev?.isOfflinePending && !prevActiveDev?.isOfflinePending) {
+            notifyActiveDeviceOfflinePending(nextActiveDev.name);
+          }
         }
 
         // Strictly respect server SSOT activeDeviceId. Never self-proclaim active!
@@ -412,13 +440,20 @@ export const useHoladStore = create<HoladState>((set, get) => {
             : (typeof state.queue_version === 'string' ? state.queue_version : currentSnapshot?.queueVersion),
         };
 
-        // If client has active offline playback that was not yet reconciled:
-        if (playerStore.hasActiveOfflinePlayback) {
-          const isOtherDeviceActivelyPlaying =
-            Boolean(snapshot.activeDeviceId) &&
-            snapshot.activeDeviceId !== get().deviceId &&
-            snapshot.isPlaying === true;
+        const isOtherDeviceActivelyPlaying =
+          Boolean(snapshot.activeDeviceId) &&
+          snapshot.activeDeviceId !== get().deviceId &&
+          snapshot.isPlaying === true;
 
+        const shouldReconcileLocalPlayback =
+          playerStore.hasActiveOfflinePlayback ||
+          (playerStore.isPlaying &&
+            playerStore.queue.length > 0 &&
+            !isOtherDeviceActivelyPlaying &&
+            get().activeDeviceId === null);
+
+        // If client has active offline playback (or active local playback after reconnect reset) that was not yet reconciled:
+        if (shouldReconcileLocalPlayback) {
           if (isOtherDeviceActivelyPlaying) {
             playerStore.setHasActiveOfflinePlayback(false);
             playerStore.setIsSessionHydrated(true);
@@ -805,6 +840,13 @@ export const useHoladStore = create<HoladState>((set, get) => {
     },
 
     sendRemoteCommand: (type: string, payload?: any) => {
+      const state = get();
+      if (type !== 'requestHistory' && state.activeDeviceId && state.activeDeviceId !== state.deviceId) {
+        const activeDev = state.devices.find(d => d.id === state.activeDeviceId);
+        if (activeDev?.isOfflinePending) {
+          notifyActiveDeviceOfflinePending(activeDev.name);
+        }
+      }
       if (
         type === 'play' ||
         type === 'next' ||
@@ -815,7 +857,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
       ) {
         lastExplicitRemotePlayAt = Date.now();
       }
-      const currentSocket = get().socket || socket;
+      const currentSocket = state.socket || socket;
       if (currentSocket) {
         currentSocket.emit('holad_remoteCommand', { type, payload });
       }

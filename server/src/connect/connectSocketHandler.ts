@@ -36,11 +36,38 @@ export function handleConnectDisconnect(
   const room = roomManager.getRoom(roomId);
   if (!room) return;
 
-  room.devices = room.devices.filter(d => d.socketId !== socket.id);
+  const disconnectingDevice = room.devices.find(d => d.socketId === socket.id);
+  const hasOtherActiveSocket = room.devices.some(
+    d => d.id === deviceId && d.socketId !== socket.id && !d.isOfflinePending
+  );
+  const shouldKeepOfflinePending = Boolean(
+    disconnectingDevice &&
+    room.activeDeviceId === deviceId &&
+    !hasOtherActiveSocket &&
+    (room.snapshot.isPlaying || (room.leaseExpiresAt && room.leaseExpiresAt > Date.now()))
+  );
 
-  if (room.activeDeviceId === deviceId && !room.devices.some(d => d.id === deviceId)) {
+  if (shouldKeepOfflinePending) {
+    room.devices = room.devices.map(d =>
+      d.socketId === socket.id ? { ...d, socketId: '', isOfflinePending: true } : d
+    );
+  } else {
+    room.devices = room.devices.filter(d => d.socketId !== socket.id);
+  }
+
+  if (room.activeDeviceId === deviceId && !room.devices.some(d => d.id === deviceId && !d.isOfflinePending)) {
     // The active device disconnected!
-    // Hold a 45-second Grace Period for network blips / mobile sleep / temporary disconnects.
+    // Hold a Grace Period (at least 45s, or remaining stream lease) for network blips / mobile sleep / background playback.
+    const remainingLeaseMs = room.leaseExpiresAt && room.leaseExpiresAt > Date.now()
+      ? Math.max(
+          ConnectRoomManager.GRACE_PERIOD_MS,
+          Math.min(
+            room.leaseExpiresAt - Date.now(),
+            ConnectRoomManager.MAX_LEASE_EXTENSION_MS + ConnectRoomManager.GRACE_PERIOD_MS
+          )
+        )
+      : ConnectRoomManager.GRACE_PERIOD_MS;
+
     roomManager.startGracePeriod(roomId, deviceId, () => {
       const currentRoom = roomManager.getRoom(roomId);
       if (currentRoom && currentRoom.activeDeviceId === deviceId) {
@@ -56,7 +83,7 @@ export function handleConnectDisconnect(
           roomManager.deleteRoom(roomId);
         }
       }
-    });
+    }, remainingLeaseMs);
   }
 
   io.to(`holad_${roomId}`).emit('holad_devices', {
@@ -130,7 +157,18 @@ export function registerConnectSocketHandlers(
         return;
       }
 
-      if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(auth.url.replace(/\/$/, ''))) {
+      const rawHandshakeHost = socket.handshake?.headers?.['x-forwarded-host'] || socket.handshake?.headers?.host;
+      const firstHandshakeHost = (Array.isArray(rawHandshakeHost) ? rawHandshakeHost[0] : rawHandshakeHost)?.split(',')[0]?.trim().toLowerCase() || '';
+      let incomingHost = '';
+      if (firstHandshakeHost) {
+        try {
+          incomingHost = new URL(`http://${firstHandshakeHost}`).hostname.toLowerCase();
+        } catch {
+          incomingHost = firstHandshakeHost.replace(/:\d+$/, '');
+        }
+      }
+
+      if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(auth.url.replace(/\/$/, ''), incomingHost)) {
         socket.emit('holad_authError', { code: 'AUTH_FAILED', message: 'Unauthorized server URL' });
         socket.disconnect();
         return;
@@ -144,7 +182,7 @@ export function registerConnectSocketHandlers(
       let isPingSuccessful = false;
 
       for (const candidate of candidates) {
-        if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(candidate.replace(/\/$/, ''))) {
+        if (options?.isTargetServerAllowed && !options.isTargetServerAllowed(candidate.replace(/\/$/, ''), incomingHost)) {
           continue;
         }
         try {
@@ -194,7 +232,7 @@ export function registerConnectSocketHandlers(
       // Register or refresh account in DB only if this user is an authorized account on an allowed target server
       try {
         const cleanAuthUrl = resolvedUrl.replace(/\/$/, '');
-        const isAllowed = options?.isTargetServerAllowed ? options.isTargetServerAllowed(cleanAuthUrl) : true;
+        const isAllowed = options?.isTargetServerAllowed ? options.isTargetServerAllowed(cleanAuthUrl, incomingHost) : true;
         const shouldSaveAccount = isPingSuccessful || (Boolean(dbAccount) && isTokenMatched);
         if (isAllowed && shouldSaveAccount) {
           database.saveNavidromeAccount({
@@ -436,7 +474,7 @@ export function registerConnectSocketHandlers(
     if (command?.type && explicitTakeoverCommands.has(command.type)) {
       const room = roomManager.getRoom(normalizedRoom);
       if (room && room.activeDeviceId && room.activeDeviceId !== data.deviceId) {
-        const isActiveOnline = room.devices.some(d => d.id === room.activeDeviceId);
+        const isActiveOnline = room.devices.some(d => d.id === room.activeDeviceId && !d.isOfflinePending);
         if (!isActiveOnline) {
           const updatedRoom = roomManager.transferPlayback(normalizedRoom, data.deviceId);
           if (updatedRoom) {

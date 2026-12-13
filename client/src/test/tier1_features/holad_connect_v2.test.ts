@@ -959,5 +959,60 @@ describe('Holad Connect v2 Client Architecture', () => {
       expect(useHoladStore.getState().reconnectAttempts).toBe(0);
       expect(useHoladStore.getState().connectionStatus).toBe('connected');
     });
+
+    it('preserves actively playing local queue via holad_reconcileOffline after activeDeviceId: null reset', () => {
+      useHoladStore.getState().connect('room-reconcile-reset');
+      const syncHandler = socketEventHandlers['holad_syncState'];
+      expect(syncHandler).toBeDefined();
+
+      const localTrack1 = createMockTrack('local-1', 'Local Track 1', 180);
+      const localTrack2 = createMockTrack('local-2', 'Local Track 2', 200);
+      useHoladStore.setState({ activeDeviceId: null });
+      usePlayerStore.setState({
+        queue: [localTrack1, localTrack2],
+        currentIndex: 1,
+        isPlaying: true,
+        hasActiveOfflinePlayback: false,
+        isSessionHydrated: true,
+      });
+      mockSocketInstance.emit.mockClear();
+
+      // Server sends stale queue on reconnect while no other device is playing
+      syncHandler({
+        roomId: 'room-reconcile-reset',
+        activeDeviceId: null,
+        trackId: 'stale-1',
+        currentIndex: 0,
+        queue: [{ id: 'stale-1', title: 'Stale Track', artist: 'Old', duration: 100 }],
+        positionMs: 0,
+        timestamp: Date.now(),
+        isPlaying: false,
+        playbackRate: 1,
+        version: 2,
+      });
+
+      const reconcileCalls = mockSocketInstance.emit.mock.calls.filter((c: any[]) => c[0] === 'holad_reconcileOffline');
+      expect(reconcileCalls).toHaveLength(1);
+      expect(reconcileCalls[0][1].queue).toHaveLength(2);
+      expect(reconcileCalls[0][1].queue[1].id).toBe('local-2');
+      expect(usePlayerStore.getState().queue.map(t => t.id)).toEqual(['local-1', 'local-2']);
+    });
+
+    it('marks hasActiveOfflinePlayback on disconnect when playing with activeDeviceId null', () => {
+      useHoladStore.getState().connect('room-disc-null');
+      const disconnectHandler = socketEventHandlers['disconnect'];
+      expect(disconnectHandler).toBeDefined();
+
+      useHoladStore.setState({ activeDeviceId: null });
+      usePlayerStore.setState({
+        queue: [createMockTrack('t1', 'T1', 120)],
+        currentIndex: 0,
+        isPlaying: true,
+        hasActiveOfflinePlayback: false,
+      });
+
+      disconnectHandler('transport close');
+      expect(usePlayerStore.getState().hasActiveOfflinePlayback).toBe(true);
+    });
   });
 });

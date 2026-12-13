@@ -41,12 +41,16 @@ export default function ConnectDeviceItem({
       <div className={`p-2 rounded-full ${isActive ? 'bg-primary text-black' : 'bg-foreground/5 group-hover:bg-foreground/10 text-foreground'}`}>
         {getDeviceIcon(device.name)}
       </div>
-      <div className="flex flex-col overflow-hidden">
+      <div className="flex flex-col overflow-hidden min-w-0 flex-1">
         <span className={`font-semibold text-sm truncate ${isActive ? 'text-primary' : 'text-foreground'}`}>
           {isThisDevice ? t('player.this_browser') : device.name}
         </span>
-        <span className="text-xs opacity-70 truncate">
-          {isActive ? t('player.listening_here') : 'Holad Connect'}
+        <span className={`text-xs truncate ${device.isOfflinePending ? 'text-amber-400/90' : 'opacity-70'}`}>
+          {device.isOfflinePending
+            ? t('player.offline_pending_badge')
+            : isActive
+              ? t('player.listening_here')
+              : 'Holad Connect'}
         </span>
       </div>
     </button>

@@ -1482,6 +1482,7 @@ app.post(playbackStatePaths, express.json({ limit: '10mb' }), async (req, res) =
     // 1. If queue array is provided, do full savePlaybackState
     if (body.queue !== undefined && Array.isArray(body.queue)) {
       database.savePlaybackState(userId, body);
+      connectRoomManager.syncFromHttpPlaybackState(userId, body);
       return res.status(200).json({ ok: true, success: true, mode: 'full' });
     }
 
@@ -1507,6 +1508,12 @@ app.post(playbackStatePaths, express.json({ limit: '10mb' }), async (req, res) =
         isPlaying,
         Number(updatedAt)
       );
+      connectRoomManager.syncFromHttpPlaybackState(userId, {
+        currentIndex: Number(currentIndex),
+        songId: String(songId),
+        position: Number(position),
+        isPlaying
+      });
       return res.status(200).json({ ok: true, success: true, mode: 'progress' });
     }
 
@@ -2394,7 +2401,17 @@ app.get(streamRoutes, async (req, res) => {
       
       const response = await fetch(streamUrl, { headers, signal: req.signal });
       if (!response.ok && response.status !== 206) return res.status(response.status).send('Failed to fetch stream');
-      
+
+      const streamRoomId = String(u).trim().toLowerCase();
+      const streamRoom = connectRoomManager.getRoom(streamRoomId);
+      if (streamRoom) {
+        const queuedTrack = streamRoom.snapshot.queue.find(item => item.id === String(id));
+        const trackDurationMs = typeof queuedTrack?.duration === 'number' && queuedTrack.duration > 0
+          ? queuedTrack.duration * 1000
+          : 5 * 60 * 1000;
+        connectRoomManager.touchRoomFromHttp(streamRoomId, trackDurationMs);
+      }
+
       pipeAudioStream(response, req, res);
     } catch (err) {
       console.error(err);

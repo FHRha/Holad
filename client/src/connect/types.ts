@@ -27,6 +27,7 @@ export interface HoladDevice {
   id: string;
   name: string;
   socketId?: string;
+  isOfflinePending?: boolean;
 }
 
 export interface HoladPingPayload {
