@@ -392,7 +392,7 @@ export class AudioEngine implements IAudioEngine, IAudioCore {
         const attrSrc = typeof activeDeck.element.getAttribute === 'function'
             ? activeDeck.element.getAttribute('src')
             : currentSrc;
-        const needsTrackLoad = !currentSrc || !attrSrc || currentSrc.startsWith('data:audio/wav');
+        const needsTrackLoad = !currentSrc || !attrSrc || currentSrc.startsWith('data:audio/wav') || currentSrc.includes('preloadChunk=');
         if (needsTrackLoad && this.currentTrack) {
             const streamUrl = this.currentTrack?.streamUrl || this.currentTrack?.src || (typeof this.currentTrack === 'string' ? this.currentTrack : '');
             if (!streamUrl) {

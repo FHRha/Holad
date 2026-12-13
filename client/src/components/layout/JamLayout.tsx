@@ -97,7 +97,7 @@ export default function JamLayout() {
   const isValidStandalonePlaylist = Boolean(playlistId && playlistId.trim() !== '');
   const isStandalone = !roomToJoin && (isValidStandaloneTrack || isValidStandaloneAlbum || isValidStandalonePlaylist);
 
-  const { setQueueAndPlay, jamError, userName, setUserName } = usePlayerStore();
+  const { setQueue, jamError, userName, setUserName } = usePlayerStore();
   const role = usePlayerStore(state => state.role);
   const { isDemoMode, isCheckingDemo, slotId } = useDemoStore();
   
@@ -160,7 +160,8 @@ export default function JamLayout() {
             if (loadedTargetRef.current !== targetKey) return;
             if (t) {
               const singleTrack = mapSubsonicTrack(t);
-              setQueueAndPlay([singleTrack], 0);
+              setQueue([singleTrack]);
+              usePlayerStore.setState({ isPlaying: false, isSessionHydrated: true });
               if (!location.pathname.includes(`/track/${trackId}`)) {
                 navigate(`/jam/track/${trackId}`, { replace: true });
               }
@@ -188,7 +189,8 @@ export default function JamLayout() {
                 artistId: t.artistId || a.artistId,
                 coverArt: t.coverArt || a.coverArt || a.id,
               }));
-              setQueueAndPlay(tracks, 0);
+              setQueue(tracks);
+              usePlayerStore.setState({ isPlaying: false, isSessionHydrated: true });
             }
           } catch (err) {
             loadedTargetRef.current = null;
@@ -211,7 +213,8 @@ export default function JamLayout() {
             const tracks = await resolveTracksFromIds(custom.trackIds);
             if (loadedTargetRef.current !== targetKey) return;
             if (tracks.length > 0) {
-              setQueueAndPlay(tracks, 0);
+              setQueue(tracks);
+              usePlayerStore.setState({ isPlaying: false, isSessionHydrated: true });
             }
             if (!location.pathname.includes(`/playlist/${playlistId}`)) {
               navigate(`/jam/playlist/${playlistId}`, { replace: true });
@@ -234,7 +237,8 @@ export default function JamLayout() {
                 }
                 if (loadedTargetRef.current !== targetKey) return;
                 if (tracks.length > 0) {
-                  setQueueAndPlay(tracks, 0);
+                  setQueue(tracks);
+                  usePlayerStore.setState({ isPlaying: false, isSessionHydrated: true });
                 }
                 const curPlaylists = usePlaylistStore.getState().playlists;
                 if (!curPlaylists.some(p => p.id === data.playlist.id)) {
@@ -268,7 +272,8 @@ export default function JamLayout() {
             if (p && p.entry) {
               const songs = Array.isArray(p.entry) ? p.entry : [p.entry];
               const tracks = mapSubsonicTracks(songs);
-              setQueueAndPlay(tracks, 0);
+              setQueue(tracks);
+              usePlayerStore.setState({ isPlaying: false, isSessionHydrated: true });
             }
           } catch (err) {
             console.error('Failed to load standalone playlist:', err);
@@ -279,7 +284,7 @@ export default function JamLayout() {
         })();
       }
     }
-  }, [trackId, albumId, playlistId, roomToJoin, setQueueAndPlay, navigate, location.pathname, isCheckingDemo]);
+  }, [trackId, albumId, playlistId, roomToJoin, setQueue, navigate, location.pathname, isCheckingDemo]);
 
   // Handle unmounting of JamLayout (leaving /jam/ routes entirely)
   useEffect(() => {

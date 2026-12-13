@@ -257,6 +257,9 @@ export function useAppInitialization() {
       useSocialStore.getState().initSocial();
     } else {
       useHoladStore.getState().disconnect();
+      if (isJamRoute && !usePlayerStore.getState().isSessionHydrated) {
+        usePlayerStore.setState({ isSessionHydrated: true });
+      }
     }
     
     // Connection logic is now handled in JamLayout if needed
