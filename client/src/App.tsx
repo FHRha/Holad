@@ -378,8 +378,7 @@ function MainAppContent() {
   const searchParams = new URLSearchParams(location.search);
   const isStandaloneQuery = (searchParams.has('track') && !!searchParams.get('track')) ||
                             (searchParams.has('album') && !!searchParams.get('album')) ||
-                            (searchParams.has('playlist') && !!searchParams.get('playlist')) ||
-                            (searchParams.has('queue') && !!searchParams.get('queue'));
+                            (searchParams.has('playlist') && !!searchParams.get('playlist'));
   const isStandalonePath = location.pathname.startsWith('/jam/track/') ||
                            location.pathname.startsWith('/jam/album/') ||
                            location.pathname.startsWith('/jam/playlist/');

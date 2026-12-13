@@ -250,25 +250,6 @@ describe('Standalone Share Links Resolution & Playback', () => {
     expect(state.currentIndex).toBe(0);
   });
 
-  it('correctly resolves standalone short queue ID links and enforces standalone flag', () => {
-    const searchParams = new URLSearchParams('?queue=q_abc123_xyz789');
-    const searchQueue = searchParams.get('queue');
-    const roomToJoin = searchParams.get('room');
-
-    const isValidStandaloneTrack = false;
-    const isValidStandaloneAlbum = false;
-    const isValidStandalonePlaylist = false;
-    const isValidStandaloneQueue = Boolean(searchQueue && searchQueue.trim() !== '');
-    const isStandalone = !roomToJoin && (isValidStandaloneTrack || isValidStandaloneAlbum || isValidStandalonePlaylist || isValidStandaloneQueue);
-
-    expect(isValidStandaloneQueue).toBe(true);
-    expect(isStandalone).toBe(true);
-
-    // Guard test: should NOT trigger invalid link
-    const shouldShowInvalidLink = !roomToJoin && !isValidStandaloneTrack && !isValidStandaloneAlbum && !isValidStandalonePlaylist && !isValidStandaloneQueue;
-    expect(shouldShowInvalidLink).toBe(false);
-  });
-
   it('enforces maximum 200 tracks limit when syncing custom playlist or queue snapshot', async () => {
     const { syncCustomPlaylistToServer } = await import('../../store/playlistStore');
     const { getHoladServerUrl } = await import('../../utils/serverConfig');

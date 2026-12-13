@@ -82,7 +82,6 @@ export default function JamLayout() {
   const searchTrack = searchParams.get('track');
   const searchAlbum = searchParams.get('album');
   const searchPlaylist = searchParams.get('playlist');
-  const searchQueue = searchParams.get('queue');
 
   const matchTrack = location.pathname.match(/\/jam\/track\/([^/?#]+)/i);
   const matchAlbum = location.pathname.match(/\/jam\/(?:library\/)?album\/([^/?#]+)/i);
@@ -93,19 +92,10 @@ export default function JamLayout() {
   const albumId = searchAlbum || (matchAlbum ? matchAlbum[1] : null);
   const playlistId = searchPlaylist || (matchPlaylist ? matchPlaylist[1] : null);
 
-  const queueIds = searchQueue
-    ? searchQueue
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean)
-        .slice(0, 200)
-    : [];
-
   const isValidStandaloneTrack = Boolean(trackId && trackId.trim() !== '');
   const isValidStandaloneAlbum = Boolean(albumId && albumId.trim() !== '');
   const isValidStandalonePlaylist = Boolean(playlistId && playlistId.trim() !== '');
-  const isValidStandaloneQueue = Boolean(searchQueue && searchQueue.trim() !== '');
-  const isStandalone = !roomToJoin && (isValidStandaloneTrack || isValidStandaloneAlbum || isValidStandalonePlaylist || isValidStandaloneQueue);
+  const isStandalone = !roomToJoin && (isValidStandaloneTrack || isValidStandaloneAlbum || isValidStandalonePlaylist);
 
   const { setQueueAndPlay, jamError, userName, setUserName } = usePlayerStore();
   const role = usePlayerStore(state => state.role);
@@ -288,51 +278,8 @@ export default function JamLayout() {
           }
         })();
       }
-    } else if (isValidStandaloneQueue && searchQueue) {
-      const targetKey = `queue:${searchQueue}`;
-      if (loadedTargetRef.current !== targetKey) {
-        loadedTargetRef.current = targetKey;
-        (async () => {
-          try {
-            // 1. Check if it's a short ID saved on server
-            const baseUrl = getHoladServerUrl();
-            const res = await fetch(`${baseUrl}/api/custom-playlists/${encodeURIComponent(searchQueue)}`);
-            if (res.ok) {
-              const data = await res.json();
-              if (data?.playlist) {
-                let tracks: any[] = [];
-                if (Array.isArray(data.playlist.tracks) && data.playlist.tracks.length > 0) {
-                  tracks = data.playlist.tracks;
-                } else if (Array.isArray(data.playlist.trackIds)) {
-                  tracks = await resolveTracksFromIds(data.playlist.trackIds);
-                }
-                if (loadedTargetRef.current !== targetKey) return;
-                if (tracks.length > 0) {
-                  setQueueAndPlay(tracks, 0);
-                  return;
-                }
-              }
-            }
-          } catch (err) {
-            console.warn('Failed to fetch queue by short ID from server, trying comma-separated fallback:', err);
-          }
-
-          // 2. Fallback: comma-separated list of IDs
-          if (queueIds.length > 0) {
-            try {
-              const tracks = await resolveTracksFromIds(queueIds);
-              if (loadedTargetRef.current !== targetKey) return;
-              if (tracks.length > 0) {
-                setQueueAndPlay(tracks, 0);
-              }
-            } catch (err) {
-              console.error('Failed to load standalone queue from IDs:', err);
-            }
-          }
-        })();
-      }
     }
-  }, [trackId, albumId, playlistId, searchQueue, roomToJoin, setQueueAndPlay, navigate, location.pathname, isCheckingDemo]);
+  }, [trackId, albumId, playlistId, roomToJoin, setQueueAndPlay, navigate, location.pathname, isCheckingDemo]);
 
   // Handle unmounting of JamLayout (leaving /jam/ routes entirely)
   useEffect(() => {
@@ -382,7 +329,7 @@ export default function JamLayout() {
     );
   }
 
-  if (!roomToJoin && !isValidStandaloneTrack && !isValidStandaloneAlbum && !isValidStandalonePlaylist && !isValidStandaloneQueue) {
+  if (!roomToJoin && !isValidStandaloneTrack && !isValidStandaloneAlbum && !isValidStandalonePlaylist) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center h-[100dvh] bg-background pt-[var(--safe-area-inset-top)] pb-[var(--safe-area-inset-bottom)]">
         <h2 className="text-2xl font-bold mb-4">{t('jam.invalid_link')}</h2>
