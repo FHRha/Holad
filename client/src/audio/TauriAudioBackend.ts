@@ -18,6 +18,7 @@ export interface NativeAudioState {
     loopEnabled?: boolean;
     compressorEnabled?: boolean;
     outputDeviceId?: string | null;
+    nativeHandled?: boolean;
 }
 
 const VIZ_BIN_COUNT = 128;
@@ -205,6 +206,9 @@ export class TauriAudioBackend implements IAudioEngine {
 
             const unlistenEnded = await listen<NativeAudioState>('track-ended', (event) => {
                 const payload = event.payload;
+                if (payload?.nativeHandled === true) {
+                    return;
+                }
                 if (this.endedHandledForCurrentTrack) {
                     return;
                 }

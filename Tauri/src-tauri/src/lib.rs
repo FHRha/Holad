@@ -4,6 +4,7 @@ mod updater;
 mod discord_rpc;
 pub mod audio;
 pub mod media_controls;
+pub mod connect_ws;
 use std::sync::Mutex;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent};
@@ -698,7 +699,8 @@ pub fn run() {
         close_to_tray: Mutex::new(true),
     })
     .manage(audio::AudioService::new())
-    .manage(media_controls::DesktopMediaService::new());
+    .manage(media_controls::DesktopMediaService::new())
+    .manage(connect_ws::ConnectWsManager::new());
 
   #[cfg(target_os = "android")]
   {
@@ -773,7 +775,11 @@ pub fn run() {
         audio::audio_recover_output_sink,
         audio::download_file_to_path,
         media_controls::desktop_media_set_metadata,
-        media_controls::desktop_media_set_state
+        media_controls::desktop_media_set_state,
+        connect_ws::connect_ws_connect,
+        connect_ws::connect_ws_send,
+        connect_ws::connect_ws_disconnect,
+        connect_ws::audio_sync_native_queue
     ])
     .setup(|app| {
       discord_rpc::init();

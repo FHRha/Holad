@@ -1,4 +1,5 @@
-import { Socket } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
+import type { TransportSocketAdapter } from '../services/connectTransport';
 import { usePlayerStore } from '../store/playerStore';
 import { useAudioStore } from '../store/audioStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -9,7 +10,7 @@ import { syncQueueToServer } from '../store/slices/queueSlice';
 import { getAudioEngine } from '../audio/AudioEngine';
 
 export interface RemoteCommandContext {
-  socket: Socket | null;
+  socket: TransportSocketAdapter | Socket | null;
   deviceId: string;
   roomId: string | null;
   activeDeviceId: string | null;
@@ -20,6 +21,7 @@ export interface RemoteCommand {
   type: string;
   payload?: any;
   fromUserId?: string;
+  nativeHandled?: boolean;
 }
 
 /**
@@ -168,6 +170,7 @@ export function handleRemoteCommand(
   // Playback control commands are only executed if this device is the active master
   if (activeDeviceId === deviceId) {
     const store = usePlayerStore.getState();
+    const isNativeHandled = command.nativeHandled === true || command.payload?.nativeHandled === true;
     switch (command.type) {
       case 'requestTransfer': {
         // We are active. Someone wants to take over. Send our exact state first, then transfer.
@@ -223,26 +226,38 @@ export function handleRemoteCommand(
         break;
       }
       case 'play':
-        store.setIsPlaying(true);
+        if (!isNativeHandled) {
+          store.setIsPlaying(true);
+        }
         break;
       case 'pause':
-        store.setIsPlaying(false);
+        if (!isNativeHandled) {
+          store.setIsPlaying(false);
+        }
         break;
       case 'togglePlay':
-        store.setIsPlaying(!store.isPlaying);
+        if (!isNativeHandled) {
+          store.setIsPlaying(!store.isPlaying);
+        }
         break;
       case 'next':
-        store.nextTrack();
+        if (!isNativeHandled) {
+          store.nextTrack();
+        }
         break;
       case 'prev':
       case 'previous':
-        store.prevTrack();
+        if (!isNativeHandled) {
+          store.prevTrack();
+        }
         break;
       case 'seek': {
         const targetMs = typeof command.payload === 'number' ? command.payload : 0;
-        const engine = getAudioEngine();
-        if (engine) {
-          engine.seek(targetMs / 1000);
+        if (!isNativeHandled) {
+          const engine = getAudioEngine();
+          if (engine) {
+            engine.seek(targetMs / 1000);
+          }
         }
         socket?.emit('holad_updateSnapshot', {
           roomId: roomId || undefined,

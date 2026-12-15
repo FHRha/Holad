@@ -10,11 +10,12 @@ import { pushHistoryEntry } from '../api/history';
 import { savePlaybackState } from '../api/playbackState';
 import { useSettingsStore } from '../store/settingsStore';
 import { useDownloadStore } from '../store/downloadStore';
-import { getStreamUrl } from '../api/subsonic';
+import { getStreamUrl, getCoverArtUrl } from '../api/subsonic';
 import { isOffline } from '../utils/networkStatus';
 import { useTrackSource } from './useTrackSource';
 import { isTauri, isTauriDesktop, isTauriMobile, isMobilePlatform } from '../utils/platform';
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { IAudioEngine } from '../audio/types';
 import { getAudioEngine } from '../audio/AudioEngine';
 import { useSocialStore } from '../store/socialStore';
@@ -39,6 +40,103 @@ const triggerAudioSessionSync = () => {
   lastAudioSessionSyncTime = now;
   invoke('sync_audio_session').catch(() => {});
 };
+
+export interface NativeQueueItemPayload {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  streamUrl: string;
+  coverUrl?: string;
+}
+
+export interface NativeQueueChangedPayload {
+  currentIndex: number;
+  trackId: string | null;
+  isPlaying: boolean;
+  positionSec: number;
+}
+
+export function buildNativeQueueItems(
+  queue: any[],
+  currentTrackId?: string | null,
+  resolvedCurrentSrc?: string
+): NativeQueueItemPayload[] {
+  return (queue || [])
+    .filter((t) => Boolean(t?.id))
+    .map((track) => {
+      const resolvedSrc =
+        track.id === currentTrackId && resolvedCurrentSrc
+          ? resolvedCurrentSrc
+          : (track.streamUrl || track.src || getStreamUrl(track.id));
+      const coverUrl = track.coverArt
+        ? (/^https?:\/\//i.test(track.coverArt) ? track.coverArt : getCoverArtUrl(track.coverArt, 300))
+        : (track.id ? getCoverArtUrl(track.id, 300) : undefined);
+      return {
+        id: String(track.id),
+        title: String(track.title || ''),
+        artist: String(track.artist || ''),
+        album: String(track.album || ''),
+        duration: typeof track.duration === 'number' && isFinite(track.duration) ? track.duration : 0,
+        streamUrl: resolvedSrc,
+        ...(coverUrl ? { coverUrl } : {}),
+      };
+    });
+}
+
+export function applyNativeQueueChanged(
+  payload: NativeQueueChangedPayload,
+  refs: {
+    prevTrackIdRef: { current: string | null };
+    loadedNativeTrackIdRef: { current: string | null };
+    prevIsPlayingRef: { current: boolean };
+    latestTrackIdRef: { current: string | null };
+    latestPositionRef: { current: number };
+    engine: IAudioEngine;
+  }
+): void {
+  if (!payload || typeof payload.currentIndex !== 'number') return;
+  const pStore = usePlayerStore.getState();
+  const queue = pStore.queue || [];
+
+  let targetIndex = payload.currentIndex;
+  if (payload.trackId) {
+    const byId = queue.findIndex((t: any) => t?.id === payload.trackId);
+    if (byId >= 0) {
+      targetIndex = byId;
+    }
+  }
+
+  const targetTrack = targetIndex >= 0 && targetIndex < queue.length ? queue[targetIndex] : null;
+  const nextTrackId = targetTrack?.id ?? payload.trackId ?? null;
+  const posSec = typeof payload.positionSec === 'number' && isFinite(payload.positionSec) && payload.positionSec >= 0
+    ? payload.positionSec
+    : 0;
+
+  if (nextTrackId) {
+    // Guard against redundant audio_load when Rust has already initiated playback for this track
+    refs.prevTrackIdRef.current = nextTrackId;
+    refs.loadedNativeTrackIdRef.current = nextTrackId;
+    refs.latestTrackIdRef.current = nextTrackId;
+    refs.latestPositionRef.current = posSec;
+    if (targetTrack && refs.engine.getActiveTrackId?.() !== nextTrackId) {
+      refs.engine.setCurrentTrack?.(targetTrack);
+    }
+  }
+
+  refs.prevIsPlayingRef.current = Boolean(payload.isPlaying);
+
+  const dur = targetTrack?.duration && targetTrack.duration > 0 ? targetTrack.duration : useAudioStore.getState().duration || 1;
+  useAudioStore.getState().setDuration(dur);
+  useAudioStore.getState().setProgress(dur > 0 ? Math.min(100, (posSec / dur) * 100) : 0);
+
+  usePlayerStore.setState({
+    ...(targetIndex >= 0 && targetIndex < queue.length ? { currentIndex: targetIndex } : {}),
+    isPlaying: Boolean(payload.isPlaying),
+    initialPosition: posSec > 0 ? Math.round(posSec * 1000) : 0,
+  });
+}
 
 export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | null>, React.RefObject<HTMLAudioElement | null>], currentTrack: any) {
   const {
@@ -178,6 +276,76 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   useEffect(() => {
     audioSrcRef.current = audioSrc;
   }, [audioSrc]);
+
+  const queueForNativeSync = usePlayerStore(s => s.queue);
+  const currentIndexForNativeSync = usePlayerStore(s => s.currentIndex);
+  const isShuffleForNativeSync = usePlayerStore(s => s.isShuffle);
+  const jamRoomIdForNativeSync = usePlayerStore(s => s.roomId);
+  const jamRoleForNativeSync = usePlayerStore(s => s.role);
+  const isJamFollower = Boolean(jamRoomIdForNativeSync && jamRoleForNativeSync !== 'host');
+  const lastNativeQueueSigRef = useRef<string>('');
+
+  // Sync lightweight queue to Rust for background auto-advance & remote next/prev
+  useEffect(() => {
+    if (!isTauri() || audioBackend === 'web') return;
+
+    const items = buildNativeQueueItems(
+      queueForNativeSync,
+      currentTrack?.id || null,
+      audioSrc || undefined
+    );
+    const normalizedRepeat = repeatMode === 'none' ? 'off' : repeatMode;
+    const sig = `${currentIndexForNativeSync}|${normalizedRepeat}|${isShuffleForNativeSync}|${isJamFollower}|${items.map((i) => `${i.id}:${i.streamUrl}`).join(',')}`;
+    if (sig === lastNativeQueueSigRef.current) return;
+
+    const timer = setTimeout(() => {
+      lastNativeQueueSigRef.current = sig;
+      invoke('audio_sync_native_queue', {
+        items,
+        currentIndex: currentIndexForNativeSync,
+        repeatMode: normalizedRepeat,
+        isShuffle: isShuffleForNativeSync,
+        isJamFollower,
+      }).catch((err) => {
+        console.warn('[useAudioEngine] audio_sync_native_queue failed:', err);
+      });
+    }, 100);
+
+    return () => clearTimeout(timer);
+  }, [audioBackend, queueForNativeSync, currentIndexForNativeSync, repeatMode, isShuffleForNativeSync, isJamFollower, currentTrack?.id, audioSrc]);
+
+  // Listen for native-queue-changed when Rust advances tracks in background or via remote command
+  useEffect(() => {
+    if (!isTauri() || audioBackend === 'web') return;
+
+    let disposed = false;
+    let unlistenFn: UnlistenFn | null = null;
+
+    listen<NativeQueueChangedPayload>('native-queue-changed', (event) => {
+      if (disposed || !event.payload) return;
+      applyNativeQueueChanged(event.payload, {
+        prevTrackIdRef,
+        loadedNativeTrackIdRef,
+        prevIsPlayingRef,
+        latestTrackIdRef,
+        latestPositionRef,
+        engine: engineRef.current,
+      });
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    }).catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (unlistenFn) {
+        unlistenFn();
+      }
+    };
+  }, [audioBackend]);
 
   const clearRecoveryTimers = useCallback(() => {
     if (recoveryTimerRef.current) {

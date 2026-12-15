@@ -1076,6 +1076,7 @@ describe('Holad Connect v2 Socket Integration Tests', () => {
     const mockSocket = {
       id: 'sock-host-test',
       handshake: {
+        address: '127.0.0.1',
         headers: {
           'x-forwarded-host': 'my-nas.local:4533, proxy.internal',
           host: 'localhost:3001',

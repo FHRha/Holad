@@ -24,6 +24,17 @@ fn emit_state(app: &AppHandle, state: &AudioState) {
     let _ = app.emit("playback-state-changed", state.clone());
 }
 
+fn emit_track_ended(app: &AppHandle, state: &AudioState) {
+    let native_handled = crate::connect_ws::handle_native_track_ended(app);
+    let mut payload = serde_json::to_value(state).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("nativeHandled".to_string(), serde_json::Value::Bool(native_handled));
+    } else {
+        payload = serde_json::json!({ "nativeHandled": native_handled });
+    }
+    let _ = app.emit("track-ended", payload);
+}
+
 impl AudioService {
     pub fn new() -> Self {
         Self {
@@ -34,6 +45,10 @@ impl AudioService {
 
     pub fn set_cache_dir(&self, dir: std::path::PathBuf) {
         self.player.set_cache_dir(dir);
+    }
+
+    pub(crate) fn player(&self) -> Arc<AudioPlayer> {
+        Arc::clone(&self.player)
     }
 
     pub fn on_default_device_changed(&self) {
@@ -77,12 +92,12 @@ impl AudioService {
                             last_generation = state.generation;
                             last_status = state.status;
                             if state.status == PlaybackStatus::Ended {
-                                let _ = app.emit("track-ended", state.clone());
+                                emit_track_ended(&app, &state);
                             }
                             emit_state(&app, &state);
                         } else if state.status != last_status {
                             if state.status == PlaybackStatus::Ended {
-                                let _ = app.emit("track-ended", state.clone());
+                                emit_track_ended(&app, &state);
                             }
                             emit_state(&app, &state);
                             last_status = state.status;

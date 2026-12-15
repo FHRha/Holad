@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { io, Socket } from 'socket.io-client';
 import { toast } from 'sonner';
 import i18n from '../i18n';
 import { usePlayerStore } from './playerStore';
@@ -7,9 +6,13 @@ import { useAudioStore } from './audioStore';
 import { useSettingsStore } from './settingsStore';
 import { useHistoryStore } from './historyStore';
 import { useAuthStore } from './authStore';
-import { getSocketUrl, getSocketPath } from '../utils/serverConfig';
 import { getCoverArtUrl } from '../api/subsonic';
 import { syncHistoryWithServer, pushHistoryBatch } from '../api/history';
+import {
+  createConnectTransport,
+  type ConnectTransport,
+  type TransportSocketAdapter,
+} from '../services/connectTransport';
 import {
   generateDeviceId,
   getDeviceName,
@@ -27,7 +30,7 @@ export type { HoladDevice };
 export const MAX_RECONNECT_ATTEMPTS = 5;
 
 export interface HoladState {
-  socket: Socket | null;
+  socket: TransportSocketAdapter | null;
   devices: HoladDevice[];
   activeDeviceId: string | null;
   deviceId: string;
@@ -152,7 +155,8 @@ function ensureVisibilityListener() {
 }
 
 export const useHoladStore = create<HoladState>((set, get) => {
-  let socket: Socket | null = null;
+  let transport: ConnectTransport | null = null;
+  let socket: TransportSocketAdapter | null = null;
   let hasRequestedHistory = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAttemptedRoomId: string | null = null;
@@ -233,10 +237,13 @@ export const useHoladStore = create<HoladState>((set, get) => {
           }, delay);
         } else {
           console.error(`[Holad] Connection failed after ${MAX_RECONNECT_ATTEMPTS} attempts: ${reason}`);
-          if (socket) {
+          if (transport) {
+            transport.disconnect();
+            transport = null;
+          } else if (socket) {
             socket.disconnect();
-            socket = null;
           }
+          socket = null;
           set({
             connectionStatus: 'error',
             connectError: `Connection failed after ${MAX_RECONNECT_ATTEMPTS} attempts (${reason})`,
@@ -248,7 +255,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
         }
       };
 
-      const emitJoinRoom = (targetSocket: Socket, targetRoom: string) => {
+      const emitJoinRoom = (targetSocket: TransportSocketAdapter, targetRoom: string) => {
         const { user, salt, token, url } = useAuthStore.getState();
         const demoSessionId = typeof window !== 'undefined'
           ? (sessionStorage.getItem('holad_demo_session_id') || undefined)
@@ -277,19 +284,29 @@ export const useHoladStore = create<HoladState>((set, get) => {
           emitJoinRoom(existingSocket, normalizedRoom);
           return;
         }
-        if (socket) {
+        if (transport) {
+          transport.disconnect();
+          transport = null;
+        } else if (socket) {
           socket.disconnect();
-          socket = null;
         }
+        socket = null;
       }
 
       set({ connectionStatus: 'connecting', connectError: null, roomId: normalizedRoom });
 
-      socket = io(getSocketUrl(), {
-        path: getSocketPath(),
-        transports: ['websocket', 'polling'],
-        reconnection: false,
-        timeout: 10000,
+      const { user, salt, token, url } = useAuthStore.getState();
+      const demoSessionId = typeof window !== 'undefined'
+        ? (sessionStorage.getItem('holad_demo_session_id') || undefined)
+        : undefined;
+
+      transport = createConnectTransport();
+      socket = transport.connect({
+        roomId: normalizedRoom,
+        deviceId,
+        deviceName,
+        auth: { user, salt, token, url },
+        demoSessionId,
       });
 
       set({ socket, roomId: normalizedRoom });
@@ -304,7 +321,19 @@ export const useHoladStore = create<HoladState>((set, get) => {
         // NTP-light ping immediately upon connection
         socket!.emit('holad_ping', { t0: performance.now() });
 
-        emitJoinRoom(socket!, normalizedRoom);
+        if (!socket!.isNative) {
+          emitJoinRoom(socket!, normalizedRoom);
+        }
+      });
+
+      socket.on('connect_ws_status', (payload: { status?: string; attempt?: number }) => {
+        if (payload?.status === 'reconnecting' || payload?.status === 'connecting') {
+          set({
+            connectionStatus: 'connecting',
+            connectError: null,
+            reconnectAttempts: typeof payload.attempt === 'number' ? payload.attempt : get().reconnectAttempts,
+          });
+        }
       });
 
       // NTP-light pong handler
@@ -795,7 +824,11 @@ export const useHoladStore = create<HoladState>((set, get) => {
       setSyncApplyingRemoteState(false);
       stopPassiveTicker();
 
-      if (socket) {
+      if (transport) {
+        transport.disconnect();
+        transport = null;
+        socket = null;
+      } else if (socket) {
         socket.disconnect();
         socket = null;
       }

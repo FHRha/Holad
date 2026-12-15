@@ -21,6 +21,8 @@ import {
   registerConnectSocketHandlers,
   handleConnectDisconnect,
   broadcastConnectRemoteCommand,
+  attachConnectWsServer,
+  selectTrustedHostHeader,
   type HoladDevice,
   type HoladRoom
 } from './src/connect/index.js';
@@ -148,22 +150,24 @@ function isOriginAllowed(origin: string | undefined, hostHeader?: string): boole
   return false;
 }
 
-function extractHostHeader(headers: Record<string, string | string[] | undefined>): string | undefined {
-  const rawHost = headers['x-forwarded-host'] || headers.host;
-  return Array.isArray(rawHost) ? rawHost[0] : rawHost;
+export function extractHostHeader(
+  headers: Record<string, string | string[] | undefined>,
+  remoteAddress?: string
+): string | undefined {
+  return selectTrustedHostHeader(headers, remoteAddress);
 }
 
 const io = new Server(httpServer, {
   path: socketPath,
   allowRequest: (req, callback) => {
     const origin = req.headers.origin;
-    const hostHeader = extractHostHeader(req.headers);
+    const hostHeader = extractHostHeader(req.headers, req.socket?.remoteAddress);
     const allowed = isOriginAllowed(origin, hostHeader);
     callback(allowed ? null : 'Origin not allowed', allowed);
   },
   cors: (req, callback) => {
     const origin = req.headers.origin;
-    const hostHeader = extractHostHeader(req.headers);
+    const hostHeader = extractHostHeader(req.headers, (req as any).socket?.remoteAddress);
     if (isOriginAllowed(origin, hostHeader)) {
       callback(null, { origin: true, methods: ['GET', 'POST'] });
     } else {
@@ -180,8 +184,7 @@ httpServer.prependListener('upgrade', normalizeSocketUrl);
 
 app.use(cors((req, callback) => {
   const origin = req.headers.origin;
-  const rawHost = req.headers['x-forwarded-host'] || req.headers.host;
-  const hostHeader = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  const hostHeader = extractHostHeader(req.headers, (req as any).socket?.remoteAddress);
   if (isOriginAllowed(origin, hostHeader)) {
     callback(null, { origin: true });
   } else {
@@ -1153,7 +1156,7 @@ const validateRestAuth = async (req: express.Request, res: express.Response, nex
     return res.status(401).send('Room mismatch');
   }
 
-  const rawReqHost = req.headers['x-forwarded-host'] || req.headers.host;
+  const rawReqHost = extractHostHeader(req.headers, req.socket?.remoteAddress);
   const firstHost = (Array.isArray(rawReqHost) ? rawReqHost[0] : rawReqHost)?.split(',')[0]?.trim().toLowerCase() || '';
   let incomingHostname = '';
   if (firstHost) {
@@ -2520,6 +2523,23 @@ const rooms = new Map<string, Room>();
 
 // Holad Connect
 const connectRoomManager = new ConnectRoomManager(database);
+
+attachConnectWsServer({
+  httpServer,
+  io,
+  database,
+  roomManager: connectRoomManager,
+  normalizedBase,
+  isOriginAllowed,
+  extractHostHeader,
+  connectOptions: {
+    demoManager,
+    getNavidromeAccounts: () => navidromeAccounts,
+    setNavidromeAccounts: (accs) => { navidromeAccounts = accs; },
+    getNavidromeCandidates,
+    isTargetServerAllowed
+  }
+});
 
 const broadcastParticipants = (roomId: string) => {
   const room = rooms.get(roomId);

@@ -1,4 +1,7 @@
-import { Socket } from 'socket.io-client';
+import type { Socket } from 'socket.io-client';
+import type { TransportSocketAdapter } from '../services/connectTransport';
+
+type ConnectSocket = TransportSocketAdapter | Socket | null;
 import { usePlayerStore } from '../store/playerStore';
 import { useAudioStore } from '../store/audioStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -55,7 +58,7 @@ export function getCurrentPositionMs(playerStore: any): number {
 /**
  * Starts the 8-second background heartbeat when this device is the active master.
  */
-export function startHeartbeat(socket: Socket | null, roomId: string | null, deviceId: string): void {
+export function startHeartbeat(socket: ConnectSocket, roomId: string | null, deviceId: string): void {
   stopHeartbeat();
   if (!socket || !roomId) return;
 
@@ -97,7 +100,7 @@ export function stopHeartbeat(): void {
  * Throttles or debounces high-frequency room state emissions to avoid flooding the socket.
  */
 export function throttledSyncState(
-  socket: Socket | null,
+  socket: ConnectSocket,
   roomId: string | null,
   deviceId: string,
   state: any,
@@ -145,7 +148,7 @@ export function cleanupPlaybackSubscriptions(): void {
  * Pushes the active master's current playback state and compact queue to the room SSOT.
  */
 export function pushActivePlaybackSnapshot(
-  socket: Socket | null,
+  socket: ConnectSocket,
   roomId: string | null,
   deviceId: string,
   lastPausedAt: number | null = null,

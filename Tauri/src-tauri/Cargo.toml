@@ -32,6 +32,7 @@ tauri-plugin-dialog = "2.7.2"
 tauri-plugin-shell = "2.3.5"
 tauri-plugin-fs = "2.5.1"
 ureq = { version = "2.10", features = ["tls"] }
+tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 sha2 = "0.10"
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-flac", "symphonia-ogg", "symphonia-vorbis", "symphonia-isomp4", "symphonia-aac", "symphonia-wav", "symphonia-pcm"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "wav", "pcm"] }

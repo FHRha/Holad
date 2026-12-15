@@ -103,7 +103,11 @@ impl ProgressiveMediaStream {
             Ok(r) => r,
             Err(e) => {
                 let mut buf = shared.buf.lock().unwrap();
-                buf.error = Some(format!("HTTP request error for {}: {:?}", url, e));
+                buf.error = Some(format!(
+                    "HTTP request error for {}: {:?}",
+                    redact_url_credentials(url),
+                    e
+                ));
                 buf.finished = true;
                 shared.condvar.notify_all();
                 return;
@@ -984,6 +988,37 @@ fn strip_windows_leading_slash(path: &str) -> &str {
     path
 }
 
+/// Redacts sensitive credential query parameters (`t`, `s`, `gt`) from a URL before logging or error reporting.
+pub fn redact_url_credentials(url: &str) -> String {
+    let Some((base, query_and_frag)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let (query, frag) = match query_and_frag.split_once('#') {
+        Some((q, f)) => (q, Some(f)),
+        None => (query_and_frag, None),
+    };
+    let redacted_query: String = query
+        .split('&')
+        .map(|param| {
+            if let Some((key, _val)) = param.split_once('=') {
+                if key.eq_ignore_ascii_case("t")
+                    || key.eq_ignore_ascii_case("s")
+                    || key.eq_ignore_ascii_case("gt")
+                {
+                    return format!("{}=[REDACTED]", key);
+                }
+            }
+            param.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+
+    match frag {
+        Some(f) => format!("{}?{}#{}", base, redacted_query, f),
+        None => format!("{}?{}", base, redacted_query),
+    }
+}
+
 pub fn resolve_local_asset_path(path_or_url: &str) -> Option<String> {
     let stripped = path_or_url
         .strip_prefix("http://asset.localhost/")
@@ -1236,5 +1271,21 @@ mod tests {
         assert!(!cache.contains_ram(url_err));
         assert!(cache.get(url_err).is_none());
         assert_eq!(cache.ram_len(), 0);
+    }
+
+    #[test]
+    fn test_redact_url_credentials() {
+        let url = "https://music.example.com/rest/stream?id=42&u=alice&t=secretToken123&s=salt456&gt=guestTok789&v=1.16.1#frag";
+        let redacted = redact_url_credentials(url);
+        assert_eq!(
+            redacted,
+            "https://music.example.com/rest/stream?id=42&u=alice&t=[REDACTED]&s=[REDACTED]&gt=[REDACTED]&v=1.16.1#frag"
+        );
+        assert!(!redacted.contains("secretToken123"));
+        assert!(!redacted.contains("salt456"));
+        assert!(!redacted.contains("guestTok789"));
+
+        let no_query = "https://music.example.com/track.mp3";
+        assert_eq!(redact_url_credentials(no_query), no_query);
     }
 }
