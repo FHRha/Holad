@@ -95,17 +95,17 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
     it('builds ws:// and wss:// URLs from holadServerUrl and subpath', () => {
       setTauriMode(true);
       localStorage.setItem('holadServerUrl', 'https://music.example.com/Holad/');
-      expect(buildNativeWsUrl()).toBe('wss://music.example.com/Holad/api/connect-ws');
+      expect(buildNativeWsUrl()).toBe('wss://music.example.com/Holad/socket.io/connect-ws');
 
       localStorage.setItem('holadServerUrl', 'http://192.168.1.50:3001');
-      expect(buildNativeWsUrl()).toBe('ws://192.168.1.50:3001/api/connect-ws');
+      expect(buildNativeWsUrl()).toBe('ws://192.168.1.50:3001/socket.io/connect-ws');
     });
 
     it('falls back to window.location.origin + BASE_PATH in web mode', () => {
       setTauriMode(false);
       (window as any).__HOLAD_BASE_PATH__ = '/Holad';
       const url = buildNativeWsUrl();
-      expect(url).toMatch(/^wss?:\/\/.+\/Holad\/api\/connect-ws$/);
+      expect(url).toMatch(/^wss?:\/\/.+\/Holad\/socket\.io\/connect-ws$/);
     });
   });
 
@@ -127,7 +127,7 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
       await vi.waitFor(() => {
         expect(mockInvoke).toHaveBeenCalledWith('connect_ws_connect', expect.objectContaining({
           config: expect.objectContaining({
-            wsUrl: 'wss://music.example.com/api/connect-ws',
+            wsUrl: 'wss://music.example.com/socket.io/connect-ws',
             roomId: 'alice',
             auth: {
               user: 'alice',

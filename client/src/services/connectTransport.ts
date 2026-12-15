@@ -46,7 +46,7 @@ export function isNativeTransportAvailable(): boolean {
 }
 
 /**
- * Builds the native WebSocket URL (`ws://` or `wss://`) for `/api/connect-ws`
+ * Builds the native WebSocket URL (`ws://` or `wss://`) for `/socket.io/connect-ws`
  * from `getHoladServerUrl()` (or `window.location.origin` + `getBasePath()`).
  */
 export function buildNativeWsUrl(): string {
@@ -71,8 +71,8 @@ export function buildNativeWsUrl(): string {
     .replace(/^http:\/\//i, 'ws://')
     .replace(/\/$/, '');
 
-  if (!wsBase.endsWith('/api/connect-ws')) {
-    wsBase = `${wsBase}/api/connect-ws`;
+  if (!wsBase.endsWith('/socket.io/connect-ws')) {
+    wsBase = `${wsBase}/socket.io/connect-ws`;
   }
 
   return wsBase;

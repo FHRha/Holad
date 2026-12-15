@@ -571,4 +571,23 @@ describe('Holad Connect Raw WebSocket (/api/connect-ws) Tests', () => {
     expect(isTargetServerAllowed).toHaveBeenCalledWith('http://169.254.169.254', 'holad.internal');
     expect(emitted.some((e) => e.event === 'holad_authError' && e.data?.code === 'AUTH_FAILED')).toBe(true);
   });
+
+  it('accepts connections on /socket.io/connect-ws and /my/socket.io/connect-ws without engine.io interference', async () => {
+    for (const path of ['/socket.io/connect-ws', '/my/socket.io/connect-ws']) {
+      const ws = await connectRawWs(`ws://127.0.0.1:${port}${path}`);
+      try {
+        const devicesPromise = waitForWsEvent(ws, 'holad_devices');
+        sendWsEvent(ws, 'holad_joinRoom', {
+          roomId: user,
+          deviceId: `ws-sio-path-${path}`,
+          deviceName: 'SIO Path Test',
+          auth
+        });
+        const devices = await devicesPromise;
+        expect(devices.devices.some((d: any) => d.id === `ws-sio-path-${path}`)).toBe(true);
+      } finally {
+        ws.close();
+      }
+    }
+  });
 });

@@ -74,20 +74,32 @@ export function attachConnectWsServer(opts: ConnectWsServerOptions): {
       pathname = (req.url || '').split('?')[0] || '';
     }
     const pathLower = pathname.toLowerCase();
-    if (pathLower === '/api/connect-ws') return true;
-    if (pathLower === '/holad/api/connect-ws') return true;
-    if (normalizedBase && pathLower === `${normalizedBase.toLowerCase()}/api/connect-ws`) return true;
+    if (pathLower === '/socket.io/connect-ws' || pathLower === '/api/connect-ws') return true;
+    if (pathLower === '/holad/socket.io/connect-ws' || pathLower === '/holad/api/connect-ws') return true;
+    if (
+      normalizedBase &&
+      (pathLower === `${normalizedBase.toLowerCase()}/socket.io/connect-ws` ||
+        pathLower === `${normalizedBase.toLowerCase()}/api/connect-ws`)
+    ) {
+      return true;
+    }
     const forwardedPrefix = typeof req.headers?.['x-forwarded-prefix'] === 'string'
       ? req.headers['x-forwarded-prefix'].trim().replace(/\/$/, '').toLowerCase()
       : '';
-    if (forwardedPrefix && pathLower === `${forwardedPrefix}/api/connect-ws`) return true;
-    if (/^\/[^/]+\/api\/connect-ws$/i.test(pathname)) return true;
+    if (
+      forwardedPrefix &&
+      (pathLower === `${forwardedPrefix}/socket.io/connect-ws` ||
+        pathLower === `${forwardedPrefix}/api/connect-ws`)
+    ) {
+      return true;
+    }
+    if (/^\/[^/]+\/(?:socket\.io\/connect-ws|api\/connect-ws)$/i.test(pathname)) return true;
     return false;
   };
 
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     if (!isConnectWsRequest(req)) {
-      return; // Leave /socket.io and other upgrade paths untouched
+      return false;
     }
 
     const origin = req.headers.origin;
@@ -95,15 +107,28 @@ export function attachConnectWsServer(opts: ConnectWsServerOptions): {
     if (!isOriginAllowed(origin, hostHeader)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
-      return;
+      return true;
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
     });
+    return true;
   };
 
-  httpServer.on('upgrade', onUpgrade);
+  // Intercept upgrade before engine.io so /socket.io/connect-ws is not hijacked or aborted by Socket.IO
+  const existingUpgradeListeners = httpServer.listeners('upgrade').slice() as Array<
+    (req: IncomingMessage, socket: Duplex, head: Buffer) => void
+  >;
+  httpServer.removeAllListeners('upgrade');
+  httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (onUpgrade(req, socket, head)) {
+      return;
+    }
+    for (const listener of existingUpgradeListeners) {
+      listener.call(httpServer, req, socket, head);
+    }
+  });
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = `ws_${crypto.randomUUID()}`;

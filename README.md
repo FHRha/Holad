@@ -115,17 +115,6 @@ location /Holad/socket.io/ {
     proxy_send_timeout 86400s;
 }
 
-# Нативный WebSocket для Tauri (Desktop / Android)
-location /Holad/api/connect-ws {
-    proxy_pass http://127.0.0.1:4000;
-    include snippets/proxy-params.conf;
-    proxy_set_header Upgrade "websocket";
-    proxy_set_header Connection "upgrade";
-    proxy_buffering off;
-    proxy_read_timeout 86400s;
-    proxy_send_timeout 86400s;
-}
-
 # Интерфейс и REST API
 location /Holad/ {
     proxy_pass http://127.0.0.1:4000;
@@ -152,17 +141,6 @@ location /api/stream/ {
 
 # Сокеты Holad Connect и Jam-сессий
 location /socket.io/ {
-    proxy_pass http://127.0.0.1:4000;
-    include snippets/proxy-params.conf;
-    proxy_set_header Upgrade "websocket";
-    proxy_set_header Connection "upgrade";
-    proxy_buffering off;
-    proxy_read_timeout 86400s;
-    proxy_send_timeout 86400s;
-}
-
-# Нативный WebSocket для Tauri (Desktop / Android)
-location /api/connect-ws {
     proxy_pass http://127.0.0.1:4000;
     include snippets/proxy-params.conf;
     proxy_set_header Upgrade "websocket";
