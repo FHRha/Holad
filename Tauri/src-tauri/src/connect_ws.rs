@@ -824,6 +824,7 @@ fn run_ws_worker(
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
 ) {
     let mut attempt: u32 = 0;
+    let mut ever_connected = false;
 
     while !stop_flag.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == my_gen {
         let _ = app.emit(
@@ -837,8 +838,10 @@ fn run_ws_worker(
             }),
         );
 
+        let mut last_error: Option<String> = None;
         match tungstenite::connect(config.ws_url.as_str()) {
             Ok((mut socket, _resp)) => {
+                ever_connected = true;
                 configure_socket_timeout(&socket);
                 attempt = 0;
 
@@ -974,7 +977,23 @@ fn run_ws_worker(
                 }
             }
             Err(e) => {
-                log::warn!("[ConnectWS] Connection failed (attempt {}): {}", attempt, e);
+                let err_str = e.to_string();
+                log::warn!("[ConnectWS] Connection failed (attempt {}): {}", attempt, err_str);
+                last_error = Some(err_str.clone());
+                if !ever_connected && attempt >= 2 {
+                    let _ = app.emit(
+                        "connect-ws:status",
+                        serde_json::json!({
+                            "status": "fallback",
+                            "attempt": attempt,
+                            "error": err_str,
+                            "roomId": config.room_id,
+                            "deviceId": config.device_id,
+                            "generation": my_gen,
+                        }),
+                    );
+                    return;
+                }
             }
         }
 
@@ -990,6 +1009,7 @@ fn run_ws_worker(
                 "status": "reconnecting",
                 "attempt": attempt,
                 "delayMs": delay_ms,
+                "error": last_error,
                 "roomId": config.room_id,
                 "deviceId": config.device_id,
                 "generation": my_gen,

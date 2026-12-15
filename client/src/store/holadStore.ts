@@ -57,6 +57,7 @@ export interface HoladState {
 
 let uiTickerTimer: ReturnType<typeof setInterval> | null = null;
 let visibilityListenerAttached = false;
+let fallbackToSocketIo = false;
 let lastOfflinePendingToastAt = 0;
 const OFFLINE_PENDING_TOAST_COOLDOWN_MS = 15000;
 
@@ -300,7 +301,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
         ? (sessionStorage.getItem('holad_demo_session_id') || undefined)
         : undefined;
 
-      transport = createConnectTransport();
+      transport = createConnectTransport(fallbackToSocketIo);
       socket = transport.connect({
         roomId: normalizedRoom,
         deviceId,
@@ -334,6 +335,17 @@ export const useHoladStore = create<HoladState>((set, get) => {
             reconnectAttempts: typeof payload.attempt === 'number' ? payload.attempt : get().reconnectAttempts,
           });
         }
+      });
+
+      socket.on('connect_ws_fallback', (payload: { error?: string }) => {
+        console.warn('[Holad] Native WebSocket unavailable, falling back to Socket.IO:', payload?.error || 'unknown');
+        fallbackToSocketIo = true;
+        if (transport) {
+          transport.disconnect();
+          transport = null;
+        }
+        socket = null;
+        get().connect(normalizedRoom, false);
       });
 
       // NTP-light pong handler
