@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { renderHook, cleanup, act } from '@testing-library/react';
 import { resetAllStores, createMockTrack } from '../helpers/testUtils';
 import { useHoladStore } from '../../store/holadStore';
 import { usePlayerStore } from '../../store/playerStore';
@@ -71,10 +71,12 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
     delete (window as any).__HOLAD_BASE_PATH__;
     setTauriMode(false);
     resetAllStores();
+    usePlayerStore.setState({ roomId: null, role: null });
     useHoladStore.getState().disconnect();
   });
 
   afterEach(() => {
+    cleanup();
     useHoladStore.getState().disconnect();
     setTauriMode(false);
     localStorage.clear();
@@ -499,6 +501,68 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
       expect(prefsSpy).toHaveBeenCalledWith({ theme: 'dark' });
 
       transport.disconnect();
+    });
+
+    it('subscribes to native-playback-state-changed and syncs isPlaying & progress without re-invoking audio_play/audio_pause', async () => {
+      setTauriMode(true);
+      const t1 = createMockTrack('t1', 'Native State Track', 200);
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        isPlaying: false,
+        isSessionHydrated: true,
+        playActionId: 1,
+      });
+      useAudioStore.setState({ duration: 200, progress: 0 });
+      useHoladStore.setState({ activeDeviceId: null });
+
+      const audioRefs: [React.RefObject<HTMLAudioElement | null>, React.RefObject<HTMLAudioElement | null>] = [
+        { current: null },
+        { current: null },
+      ];
+
+      const { unmount } = renderHook(() => useAudioEngine(audioRefs, t1));
+
+      await vi.waitFor(() => {
+        expect(tauriListeners['native-queue-changed']).toBeDefined();
+        expect(tauriListeners['native-playback-state-changed']).toBeDefined();
+      });
+
+      // Mark t1 as already loaded in native backend
+      act(() => {
+        tauriListeners['native-queue-changed']?.({
+          payload: { currentIndex: 0, trackId: 't1', isPlaying: false, positionSec: 0 },
+        });
+      });
+
+      mockInvoke.mockClear();
+
+      // Native playback resumes at 50s -> isPlaying=true, progress=25%
+      act(() => {
+        tauriListeners['native-playback-state-changed']?.({
+          payload: { isPlaying: true, positionSec: 50, trackId: 't1' },
+        });
+      });
+
+      expect(usePlayerStore.getState().isPlaying).toBe(true);
+      expect(useAudioStore.getState().progress).toBeCloseTo(25, 2);
+
+      // Wait a tick for useEffect to run; prevIsPlayingRef was updated so audio_play must NOT be invoked
+      await new Promise((r) => setTimeout(r, 20));
+      const playCalls = mockInvoke.mock.calls.filter((c) => c[0] === 'audio_play');
+      expect(playCalls).toHaveLength(0);
+
+      // Native playback pauses at 100s -> isPlaying=false, progress=50%
+      act(() => {
+        tauriListeners['native-playback-state-changed']?.({
+          payload: { isPlaying: false, positionSec: 100, trackId: 't1' },
+        });
+      });
+
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+      expect(useAudioStore.getState().progress).toBeCloseTo(50, 2);
+
+      unmount();
     });
   });
 });

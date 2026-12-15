@@ -782,6 +782,7 @@ pub fn run() {
         connect_ws::audio_sync_native_queue
     ])
     .setup(|app| {
+      connect_ws::set_app_handle(app.handle().clone());
       discord_rpc::init();
       {
           let mut runtime_media_dirs = Vec::new();

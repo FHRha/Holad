@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,20 @@ pub struct NativeQueueState {
     pub is_shuffle: bool,
     #[serde(default)]
     pub is_jam_follower: bool,
+}
+
+static GLOBAL_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+pub fn set_app_handle(app: AppHandle) {
+    let _ = GLOBAL_APP_HANDLE.set(app);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePlaybackStateChangedPayload {
+    pub is_playing: bool,
+    pub position_sec: f64,
+    pub track_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,17 +253,13 @@ pub fn compute_next_index(
     is_shuffle: bool,
     manual: bool,
 ) -> Option<usize> {
-    if len == 0 {
+    if len == 0 || current_index < 0 {
         return None;
     }
+    let cur = (current_index as usize).min(len - 1);
     let mode = normalize_repeat_mode(repeat_mode);
     if mode == "one" && !manual {
-        let clamped = if current_index < 0 {
-            0
-        } else {
-            (current_index as usize).min(len - 1)
-        };
-        return Some(clamped);
+        return Some(cur);
     }
 
     if is_shuffle && len > 1 {
@@ -257,11 +267,6 @@ pub fn compute_next_index(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as usize)
             .unwrap_or(1);
-        let cur = if current_index >= 0 {
-            (current_index as usize).min(len - 1)
-        } else {
-            0
-        };
         let mut candidate = nanos % len;
         if candidate == cur {
             candidate = (cur + 1) % len;
@@ -269,12 +274,8 @@ pub fn compute_next_index(
         return Some(candidate);
     }
 
-    if current_index < 0 {
-        return Some(0);
-    }
-    let idx = current_index as usize;
-    if idx + 1 < len {
-        Some(idx + 1)
+    if cur + 1 < len {
+        Some(cur + 1)
     } else if mode == "all" {
         Some(0)
     } else {
@@ -369,7 +370,11 @@ fn post_playback_state_sync(
     position_sec: f64,
     volume: f32,
 ) {
-    if queue_state.is_jam_follower {
+    if queue_state.is_jam_follower
+        || queue_state.items.is_empty()
+        || queue_state.current_index < 0
+        || track_id.is_none()
+    {
         return;
     }
     let Some(ref raw_server_url) = config.holad_server_url else {
@@ -420,6 +425,72 @@ fn post_playback_state_sync(
     }
 }
 
+#[cfg(target_os = "android")]
+fn update_android_media_service(item: &NativeQueueItem, is_playing: bool, position_sec: f64) {
+    let ctx = ndk_context::android_context();
+    let vm_ptr = ctx.vm();
+    let ctx_ptr = ctx.context();
+    if vm_ptr.is_null() || ctx_ptr.is_null() {
+        return;
+    }
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+
+    let result: Result<(), jni::errors::Error> = (|| {
+        let context_obj = std::mem::ManuallyDrop::new(unsafe {
+            jni::objects::JObject::from_raw(ctx_ptr as jni::sys::jobject)
+        });
+        let class_loader = env
+            .call_method(&*context_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let class_name = env.new_string("com.holad.app.MediaService")?;
+        let service_cls_obj = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[jni::objects::JValue::Object(&class_name)],
+            )?
+            .l()?;
+        let service_cls: jni::objects::JClass = service_cls_obj.into();
+
+        let title_j = env.new_string(&item.title)?;
+        let artist_j = env.new_string(&item.artist)?;
+        let album_j = env.new_string(&item.album)?;
+        let cover_j: jni::objects::JObject = match item.cover_url.as_deref() {
+            Some(url) if !url.is_empty() => env.new_string(url)?.into(),
+            _ => jni::objects::JObject::null(),
+        };
+
+        env.call_static_method(
+            service_cls,
+            "updateFromNative",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DZD)V",
+            &[
+                jni::objects::JValue::Object(&title_j),
+                jni::objects::JValue::Object(&artist_j),
+                jni::objects::JValue::Object(&album_j),
+                jni::objects::JValue::Object(&cover_j),
+                jni::objects::JValue::Double(item.duration),
+                jni::objects::JValue::Bool(if is_playing { 1 } else { 0 }),
+                jni::objects::JValue::Double(position_sec),
+            ],
+        )?;
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        log::debug!("[ConnectWS] update_android_media_service failed: {}", e);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+}
+
 fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_playing: bool, position_sec: f64) {
     if let Some(media) = app.try_state::<DesktopMediaService>() {
         let _ = media.set_metadata(
@@ -435,6 +506,8 @@ fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_pl
         );
         let _ = media.set_playback_state(is_playing, Some(position_sec));
     }
+    #[cfg(target_os = "android")]
+    update_android_media_service(item, is_playing, position_sec);
 }
 
 fn load_queue_index_async(
@@ -563,6 +636,228 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
             );
         }
         false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NativeMediaActionPlan {
+    Unhandled,
+    LoadIndex(usize),
+    Play,
+    Pause,
+    Seek(f64),
+}
+
+pub fn plan_native_media_action(
+    queue: &NativeQueueState,
+    action: &str,
+    seek_time_sec: Option<f64>,
+) -> NativeMediaActionPlan {
+    if queue.items.is_empty() || queue.current_index < 0 || queue.is_jam_follower {
+        return NativeMediaActionPlan::Unhandled;
+    }
+    match action {
+        "nexttrack" => match compute_next_index(
+            queue.items.len(),
+            queue.current_index,
+            &queue.repeat_mode,
+            queue.is_shuffle,
+            true,
+        ) {
+            Some(idx) => NativeMediaActionPlan::LoadIndex(idx),
+            None => NativeMediaActionPlan::Unhandled,
+        },
+        "previoustrack" => {
+            match compute_prev_index(queue.items.len(), queue.current_index, &queue.repeat_mode) {
+                Some(idx) => NativeMediaActionPlan::LoadIndex(idx),
+                None => NativeMediaActionPlan::Unhandled,
+            }
+        }
+        "play" => NativeMediaActionPlan::Play,
+        "pause" => NativeMediaActionPlan::Pause,
+        "seekto" => match seek_time_sec {
+            Some(sec) if sec.is_finite() && sec >= 0.0 => NativeMediaActionPlan::Seek(sec),
+            _ => NativeMediaActionPlan::Unhandled,
+        },
+        _ => NativeMediaActionPlan::Unhandled,
+    }
+}
+
+fn spawn_background_playback_state_sync(
+    is_active_device: &Arc<AtomicBool>,
+    active_config: &Arc<Mutex<Option<ConnectWsConfig>>>,
+    queue_snapshot: NativeQueueState,
+    track_id: Option<String>,
+    is_playing: bool,
+    position_sec: f64,
+    volume: f32,
+) {
+    if !is_active_device.load(Ordering::Acquire)
+        || queue_snapshot.is_jam_follower
+        || queue_snapshot.items.is_empty()
+        || queue_snapshot.current_index < 0
+        || track_id.is_none()
+    {
+        return;
+    }
+    let cfg_opt = active_config.lock().ok().and_then(|g| g.clone());
+    let Some(cfg) = cfg_opt else {
+        return;
+    };
+    std::thread::Builder::new()
+        .name("holad-playback-state-sync".to_string())
+        .spawn(move || {
+            post_playback_state_sync(
+                &cfg,
+                &queue_snapshot,
+                track_id.as_deref(),
+                is_playing,
+                position_sec,
+                volume,
+            );
+        })
+        .ok();
+}
+
+pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> bool {
+    let Some(app) = GLOBAL_APP_HANDLE.get().cloned() else {
+        return false;
+    };
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return false;
+    };
+
+    let (plan, current_item, queue_snapshot) = {
+        let Ok(guard) = manager.queue.lock() else {
+            return false;
+        };
+        let plan = plan_native_media_action(&guard, action, seek_time_sec);
+        let current_item = if guard.current_index >= 0 {
+            guard.items.get(guard.current_index as usize).cloned()
+        } else {
+            None
+        };
+        (plan, current_item, guard.clone())
+    };
+
+    match plan {
+        NativeMediaActionPlan::Unhandled => false,
+        NativeMediaActionPlan::LoadIndex(idx) => {
+            load_queue_index_async(
+                app.clone(),
+                Arc::clone(&manager.queue),
+                Arc::clone(&manager.is_active_device),
+                Arc::clone(&manager.active_config),
+                idx,
+            );
+            true
+        }
+        NativeMediaActionPlan::Play => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            audio_service.start_ticker_if_needed(app.clone());
+            let player = audio_service.player();
+            let state = player.play().unwrap_or_else(|_| player.get_state());
+            if let Some(ref item) = current_item {
+                update_media_controls_for_item(&app, item, state.is_playing, state.current_time);
+            }
+            let track_id = current_item.as_ref().map(|i| i.id.clone());
+            let _ = app.emit(
+                "native-playback-state-changed",
+                NativePlaybackStateChangedPayload {
+                    is_playing: state.is_playing,
+                    position_sec: state.current_time,
+                    track_id: track_id.clone(),
+                },
+            );
+            spawn_background_playback_state_sync(
+                &manager.is_active_device,
+                &manager.active_config,
+                queue_snapshot,
+                track_id,
+                state.is_playing,
+                state.current_time,
+                state.volume,
+            );
+            true
+        }
+        NativeMediaActionPlan::Pause => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            let player = audio_service.player();
+            let state = player.pause().unwrap_or_else(|_| player.get_state());
+            if let Some(ref item) = current_item {
+                update_media_controls_for_item(&app, item, state.is_playing, state.current_time);
+            }
+            let track_id = current_item.as_ref().map(|i| i.id.clone());
+            let _ = app.emit(
+                "native-playback-state-changed",
+                NativePlaybackStateChangedPayload {
+                    is_playing: state.is_playing,
+                    position_sec: state.current_time,
+                    track_id: track_id.clone(),
+                },
+            );
+            spawn_background_playback_state_sync(
+                &manager.is_active_device,
+                &manager.active_config,
+                queue_snapshot,
+                track_id,
+                state.is_playing,
+                state.current_time,
+                state.volume,
+            );
+            true
+        }
+        NativeMediaActionPlan::Seek(sec) => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            let player = audio_service.player();
+            let state = player.seek(sec).unwrap_or_else(|_| player.get_state());
+            if let Some(ref item) = current_item {
+                update_media_controls_for_item(&app, item, state.is_playing, state.current_time);
+            }
+            let track_id = current_item.as_ref().map(|i| i.id.clone());
+            let _ = app.emit(
+                "native-playback-state-changed",
+                NativePlaybackStateChangedPayload {
+                    is_playing: state.is_playing,
+                    position_sec: state.current_time,
+                    track_id,
+                },
+            );
+            true
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn Java_com_holad_app_MediaSessionPlugin_nativeOnMediaAction(
+    mut env: jni::JNIEnv,
+    _this: jni::objects::JObject,
+    action: jni::objects::JString,
+    seek_time_sec: jni::sys::jdouble,
+) -> jni::sys::jboolean {
+    let action_str: String = match env.get_string(&action) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            log::warn!("[ConnectWS] JNI nativeOnMediaAction failed to read action string: {}", e);
+            return 0;
+        }
+    };
+    let seek_opt = if seek_time_sec.is_finite() && seek_time_sec >= 0.0 {
+        Some(seek_time_sec)
+    } else {
+        None
+    };
+    if handle_native_media_action(&action_str, seek_opt) {
+        1
+    } else {
+        0
     }
 }
 
@@ -867,6 +1162,7 @@ fn run_ws_worker(
                 let mut last_pong = Instant::now();
                 let mut last_playback_sync = Instant::now();
                 let mut auth_failed = false;
+                let sync_in_flight = Arc::new(AtomicBool::new(false));
 
                 loop {
                     if stop_flag.load(Ordering::Acquire) || generation.load(Ordering::Acquire) != my_gen {
@@ -881,11 +1177,17 @@ fn run_ws_worker(
                     }
 
                     // Drain outgoing messages
+                    let mut send_failed = false;
                     while let Ok(msg) = outgoing_rx.try_recv() {
                         if let Err(e) = socket.send(Message::Text(msg.into())) {
                             log::warn!("[ConnectWS] Outgoing send error: {}", e);
+                            send_failed = true;
                             break;
                         }
+                    }
+                    if send_failed {
+                        let _ = socket.close(None);
+                        break;
                     }
 
                     // Periodic Ping every 20s
@@ -905,25 +1207,51 @@ fn run_ws_worker(
                                 let state = audio_service.player().get_state();
                                 if state.is_playing {
                                     if let Ok(q_guard) = queue_arc.lock() {
-                                        if !q_guard.is_jam_follower {
-                                            let track_id = if q_guard.current_index >= 0 {
-                                                q_guard
-                                                    .items
-                                                    .get(q_guard.current_index as usize)
-                                                    .map(|i| i.id.clone())
-                                            } else {
-                                                None
-                                            };
-                                            let q_clone = q_guard.clone();
-                                            drop(q_guard);
-                                            post_playback_state_sync(
-                                                &config,
-                                                &q_clone,
-                                                track_id.as_deref(),
-                                                state.is_playing,
-                                                state.current_time,
-                                                state.volume,
-                                            );
+                                        if !q_guard.is_jam_follower
+                                            && !q_guard.items.is_empty()
+                                            && q_guard.current_index >= 0
+                                        {
+                                            let track_id = q_guard
+                                                .items
+                                                .get(q_guard.current_index as usize)
+                                                .map(|i| i.id.clone());
+                                            if track_id.is_some()
+                                                && sync_in_flight
+                                                    .compare_exchange(
+                                                        false,
+                                                        true,
+                                                        Ordering::SeqCst,
+                                                        Ordering::SeqCst,
+                                                    )
+                                                    .is_ok()
+                                            {
+                                                let q_clone = q_guard.clone();
+                                                drop(q_guard);
+                                                let cfg_clone = config.clone();
+                                                let in_flight_flag = Arc::clone(&sync_in_flight);
+                                                let spawned = std::thread::Builder::new()
+                                                    .name("holad-ws-playback-sync".to_string())
+                                                    .spawn(move || {
+                                                        struct ResetOnDrop(Arc<AtomicBool>);
+                                                        impl Drop for ResetOnDrop {
+                                                            fn drop(&mut self) {
+                                                                self.0.store(false, Ordering::SeqCst);
+                                                            }
+                                                        }
+                                                        let _guard = ResetOnDrop(in_flight_flag);
+                                                        post_playback_state_sync(
+                                                            &cfg_clone,
+                                                            &q_clone,
+                                                            track_id.as_deref(),
+                                                            state.is_playing,
+                                                            state.current_time,
+                                                            state.volume,
+                                                        );
+                                                    });
+                                                if spawned.is_err() {
+                                                    sync_in_flight.store(false, Ordering::SeqCst);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1309,5 +1637,90 @@ mod tests {
 
         queue.is_jam_follower = true;
         assert_eq!(decide_native_track_ended_next_index(true, &queue), None);
+    }
+
+    #[test]
+    fn test_compute_next_index_returns_none_when_current_index_negative() {
+        assert_eq!(compute_next_index(3, -1, "off", false, false), None);
+        assert_eq!(compute_next_index(3, -1, "all", false, true), None);
+        assert_eq!(compute_next_index(3, -1, "one", false, false), None);
+        assert_eq!(compute_next_index(3, -5, "off", true, true), None);
+    }
+
+    #[test]
+    fn test_plan_native_media_action_state_machine() {
+        let item = NativeQueueItem {
+            id: "1".to_string(),
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: 180.0,
+            stream_url: "https://example.com/1.mp3".to_string(),
+            cover_url: None,
+        };
+        let mut queue = NativeQueueState {
+            items: Vec::new(),
+            current_index: 0,
+            repeat_mode: "off".to_string(),
+            is_shuffle: false,
+            is_jam_follower: false,
+        };
+
+        // Empty queue -> Unhandled
+        assert_eq!(
+            plan_native_media_action(&queue, "play", None),
+            NativeMediaActionPlan::Unhandled
+        );
+
+        // Non-empty queue, negative index -> Unhandled
+        queue.items = vec![item.clone(), item];
+        queue.current_index = -1;
+        assert_eq!(
+            plan_native_media_action(&queue, "nexttrack", None),
+            NativeMediaActionPlan::Unhandled
+        );
+
+        // Valid index, jam follower -> Unhandled
+        queue.current_index = 0;
+        queue.is_jam_follower = true;
+        assert_eq!(
+            plan_native_media_action(&queue, "pause", None),
+            NativeMediaActionPlan::Unhandled
+        );
+
+        // Valid active queue
+        queue.is_jam_follower = false;
+        assert_eq!(
+            plan_native_media_action(&queue, "nexttrack", None),
+            NativeMediaActionPlan::LoadIndex(1)
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "previoustrack", None),
+            NativeMediaActionPlan::LoadIndex(0)
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "play", None),
+            NativeMediaActionPlan::Play
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "pause", None),
+            NativeMediaActionPlan::Pause
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "seekto", Some(42.5)),
+            NativeMediaActionPlan::Seek(42.5)
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "seekto", Some(-1.0)),
+            NativeMediaActionPlan::Unhandled
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "seekto", None),
+            NativeMediaActionPlan::Unhandled
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "unknown", None),
+            NativeMediaActionPlan::Unhandled
+        );
     }
 }

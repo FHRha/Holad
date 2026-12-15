@@ -715,8 +715,26 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     // --- MediaService.MediaActionListener ---
 
+    private external fun nativeOnMediaAction(action: String, seekTimeSec: Double): Boolean
+
     override fun onMediaAction(action: String, extras: Long?) {
         Log.i(TAG, "onMediaAction received: action=$action, extras=$extras")
+        val handledNatively = when (action) {
+            "nexttrack", "previoustrack", "play", "pause", "seekto" -> {
+                val seekSec = if (extras != null) extras / 1000.0 else -1.0
+                try {
+                    nativeOnMediaAction(action, seekSec)
+                } catch (_: UnsatisfiedLinkError) {
+                    false
+                }
+            }
+            else -> false
+        }
+        if (handledNatively) {
+            Log.i(TAG, "onMediaAction handled natively: action=$action")
+            return
+        }
+
         val payload = JSObject().apply {
             put("action", action)
             if (extras != null) {

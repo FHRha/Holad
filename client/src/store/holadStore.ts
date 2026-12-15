@@ -60,8 +60,17 @@ let visibilityListenerAttached = false;
 let fallbackToSocketIo = false;
 let lastOfflinePendingToastAt = 0;
 const OFFLINE_PENDING_TOAST_COOLDOWN_MS = 15000;
+const OFFLINE_PENDING_TOAST_DELAY_MS = 8000;
+let offlinePendingToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-function notifyActiveDeviceOfflinePending(deviceName: string) {
+function clearOfflinePendingToastTimer() {
+  if (offlinePendingToastTimer) {
+    clearTimeout(offlinePendingToastTimer);
+    offlinePendingToastTimer = null;
+  }
+}
+
+function showOfflinePendingToast(deviceName: string) {
   const now = Date.now();
   if (now - lastOfflinePendingToastAt < OFFLINE_PENDING_TOAST_COOLDOWN_MS) {
     return;
@@ -76,6 +85,21 @@ function notifyActiveDeviceOfflinePending(deviceName: string) {
     duration: 6000,
     className: 'max-w-[calc(100vw-2rem)] sm:max-w-md break-words whitespace-normal',
   });
+}
+
+function notifyActiveDeviceOfflinePending(deviceName: string, immediate = false) {
+  if (immediate) {
+    clearOfflinePendingToastTimer();
+    showOfflinePendingToast(deviceName);
+    return;
+  }
+  if (offlinePendingToastTimer) {
+    return;
+  }
+  offlinePendingToastTimer = setTimeout(() => {
+    offlinePendingToastTimer = null;
+    showOfflinePendingToast(deviceName);
+  }, OFFLINE_PENDING_TOAST_DELAY_MS);
 }
 
 function recalculatePassiveProgress() {
@@ -408,9 +432,15 @@ export const useHoladStore = create<HoladState>((set, get) => {
           socket!.emit('holad_requestState');
           const nextActiveDev = deviceList.find(d => d.id === newActive);
           const prevActiveDev = previousDevices.find(d => d.id === newActive);
-          if (nextActiveDev?.isOfflinePending && !prevActiveDev?.isOfflinePending) {
-            notifyActiveDeviceOfflinePending(nextActiveDev.name);
+          if (nextActiveDev?.isOfflinePending) {
+            if (!prevActiveDev?.isOfflinePending) {
+              notifyActiveDeviceOfflinePending(nextActiveDev.name, false);
+            }
+          } else {
+            clearOfflinePendingToastTimer();
           }
+        } else {
+          clearOfflinePendingToastTimer();
         }
 
         // Strictly respect server SSOT activeDeviceId. Never self-proclaim active!
@@ -689,7 +719,21 @@ export const useHoladStore = create<HoladState>((set, get) => {
           const currentPosSec = Math.max(0, (snapshot.positionMs / 1000) + elapsedSec);
           const currentPosMs = Math.round(currentPosSec * 1000);
 
-          if (protectActivePosition) {
+          const preserveActiveQueue =
+            !isPassive &&
+            playerStore.isSessionHydrated &&
+            !becameActive &&
+            !isOtherDeviceActivelyPlaying &&
+            hasLocalQueue &&
+            playerStore.currentIndex >= 0;
+
+          if (preserveActiveQueue) {
+            // Active hydrated device is the source of truth for its own playing/paused queue
+            usePlayerStore.setState({
+              isPlaying: nextIsPlaying,
+              ...snapshotExtra,
+            });
+          } else if (protectActivePosition) {
             // Protect active device from stale SSOT echo seeking the new track to the old track's position
             if (!trackMismatch) {
               usePlayerStore.setState({
@@ -833,6 +877,8 @@ export const useHoladStore = create<HoladState>((set, get) => {
         reconnectTimer = null;
       }
       hasRequestedHistory = false;
+      clearOfflinePendingToastTimer();
+      lastOfflinePendingToastAt = 0;
       setSyncApplyingRemoteState(false);
       stopPassiveTicker();
 
@@ -889,7 +935,7 @@ export const useHoladStore = create<HoladState>((set, get) => {
       if (type !== 'requestHistory' && state.activeDeviceId && state.activeDeviceId !== state.deviceId) {
         const activeDev = state.devices.find(d => d.id === state.activeDeviceId);
         if (activeDev?.isOfflinePending) {
-          notifyActiveDeviceOfflinePending(activeDev.name);
+          notifyActiveDeviceOfflinePending(activeDev.name, true);
         }
       }
       if (

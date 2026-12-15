@@ -58,6 +58,12 @@ export interface NativeQueueChangedPayload {
   positionSec: number;
 }
 
+export interface NativePlaybackStateChangedPayload {
+  isPlaying?: boolean;
+  positionSec?: number;
+  trackId?: string;
+}
+
 export function buildNativeQueueItems(
   queue: any[],
   currentTrackId?: string | null,
@@ -136,6 +142,30 @@ export function applyNativeQueueChanged(
     isPlaying: Boolean(payload.isPlaying),
     initialPosition: posSec > 0 ? Math.round(posSec * 1000) : 0,
   });
+}
+
+export function applyNativePlaybackStateChanged(
+  payload: NativePlaybackStateChangedPayload,
+  refs: {
+    prevIsPlayingRef: { current: boolean };
+    latestPositionRef: { current: number };
+  }
+): void {
+  if (!payload) return;
+
+  if (typeof payload.isPlaying === 'boolean') {
+    refs.prevIsPlayingRef.current = payload.isPlaying;
+    usePlayerStore.setState({ isPlaying: payload.isPlaying });
+  }
+
+  if (typeof payload.positionSec === 'number' && isFinite(payload.positionSec) && payload.positionSec >= 0) {
+    refs.latestPositionRef.current = payload.positionSec;
+    const audioStore = useAudioStore.getState();
+    const dur = audioStore.duration;
+    if (dur > 0) {
+      audioStore.setProgress(Math.min(100, (payload.positionSec / dur) * 100));
+    }
+  }
 }
 
 export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | null>, React.RefObject<HTMLAudioElement | null>], currentTrack: any) {
@@ -314,12 +344,13 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     return () => clearTimeout(timer);
   }, [audioBackend, queueForNativeSync, currentIndexForNativeSync, repeatMode, isShuffleForNativeSync, isJamFollower, currentTrack?.id, audioSrc]);
 
-  // Listen for native-queue-changed when Rust advances tracks in background or via remote command
+  // Listen for native-queue-changed and native-playback-state-changed when Rust updates playback in background or via remote command
   useEffect(() => {
     if (!isTauri() || audioBackend === 'web') return;
 
     let disposed = false;
-    let unlistenFn: UnlistenFn | null = null;
+    let unlistenQueueFn: UnlistenFn | null = null;
+    let unlistenStateFn: UnlistenFn | null = null;
 
     listen<NativeQueueChangedPayload>('native-queue-changed', (event) => {
       if (disposed || !event.payload) return;
@@ -335,14 +366,31 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       if (disposed) {
         unlisten();
       } else {
-        unlistenFn = unlisten;
+        unlistenQueueFn = unlisten;
+      }
+    }).catch(() => {});
+
+    listen<NativePlaybackStateChangedPayload>('native-playback-state-changed', (event) => {
+      if (disposed || !event.payload) return;
+      applyNativePlaybackStateChanged(event.payload, {
+        prevIsPlayingRef,
+        latestPositionRef,
+      });
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenStateFn = unlisten;
       }
     }).catch(() => {});
 
     return () => {
       disposed = true;
-      if (unlistenFn) {
-        unlistenFn();
+      if (unlistenQueueFn) {
+        unlistenQueueFn();
+      }
+      if (unlistenStateFn) {
+        unlistenStateFn();
       }
     };
   }, [audioBackend]);

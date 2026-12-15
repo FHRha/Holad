@@ -104,6 +104,34 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             isAppInForeground = inForeground
             instance?.handleForegroundStateChange(inForeground)
         }
+
+        @JvmStatic
+        fun updateFromNative(
+            title: String,
+            artist: String,
+            album: String,
+            coverUrl: String?,
+            durationSec: Double,
+            isPlaying: Boolean,
+            positionSec: Double
+        ) {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                val durationMs = if (durationSec.isFinite() && durationSec > 0.0) {
+                    (durationSec * 1000.0).toLong()
+                } else {
+                    0L
+                }
+                val positionMs = if (positionSec.isFinite() && positionSec > 0.0) {
+                    (positionSec * 1000.0).toLong()
+                } else {
+                    0L
+                }
+                val normalizedCover = if (coverUrl.isNullOrEmpty()) null else coverUrl
+                svc.updateMetadata(title, artist, album, durationMs, normalizedCover)
+                svc.updatePlaybackState(isPlaying, positionMs, 1.0f, true, true)
+            }
+        }
     }
 
     interface MediaActionListener {

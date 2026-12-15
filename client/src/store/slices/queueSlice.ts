@@ -121,12 +121,16 @@ export const syncQueueToServer = (
   const doSync = (keepalive = useKeepalive) => {
     pendingSyncPayload = null;
     const curTrack = queue[currentIndex];
+    const audioState = useAudioStore.getState();
+    const position = audioState.duration > 0 && audioState.progress > 0
+      ? Math.round((audioState.progress / 100) * audioState.duration)
+      : Math.round((playerState?.initialPosition || 0) / 1000);
     savePlaybackState({
       queue: toCompactQueue(queue),
       queueVersion,
       currentIndex: currentIndex >= 0 ? currentIndex : 0,
       songId: curTrack?.id || null,
-      position: Math.round((playerState?.initialPosition || 0) / 1000),
+      position,
       isPlaying: playerState?.isPlaying ?? false,
       isShuffled: playerState?.isShuffle ?? false,
       repeatMode: playerState?.repeatMode ?? 'off',

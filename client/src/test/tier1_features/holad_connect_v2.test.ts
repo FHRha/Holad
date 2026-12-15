@@ -6,6 +6,8 @@ import { usePlayerStore } from '../../store/playerStore';
 import { useAudioStore } from '../../store/audioStore';
 
 import { useAuthStore } from '../../store/authStore';
+import { toast } from 'sonner';
+import { syncQueueToServer } from '../../store/slices/queueSlice';
 import { getSocketUrl, getSocketPath } from '../../utils/serverConfig';
 import ConnectDeviceList from '../../components/player/connect/ConnectDeviceList';
 import { resetAllStores, createMockTrack } from '../helpers/testUtils';
@@ -1013,6 +1015,154 @@ describe('Holad Connect v2 Client Architecture', () => {
 
       disconnectHandler('transport close');
       expect(usePlayerStore.getState().hasActiveOfflinePlayback).toBe(true);
+    });
+  });
+
+  describe('17. Queue Sync Position, Active Device Preservation & Offline Pending Toast Delay', () => {
+    it('syncQueueToServer uses live useAudioStore progress and duration instead of 0', async () => {
+      useAuthStore.setState({
+        user: 'testuser',
+        token: 'testtoken',
+        salt: 'testsalt',
+        url: 'http://localhost:4533',
+        isAuthenticated: true,
+      });
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), { status: 200 })
+      );
+
+      const t1 = createMockTrack('t1', 'Track 1', 200);
+      useAudioStore.setState({ duration: 200, progress: 50 }); // 100s
+
+      syncQueueToServer(
+        [t1],
+        0,
+        'qv-1',
+        Date.now(),
+        { initialPosition: 0, isPlaying: true, isShuffle: false, repeatMode: 'none' },
+        true,
+        true
+      );
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [, init] = fetchSpy.mock.calls[0];
+      const body = JSON.parse(init?.body as string);
+      expect(body.position).toBe(100);
+
+      // Falls back to initialPosition when progress is 0
+      useAudioStore.setState({ duration: 200, progress: 0 });
+      syncQueueToServer(
+        [t1],
+        0,
+        'qv-2',
+        Date.now(),
+        { initialPosition: 34000, isPlaying: false, isShuffle: false, repeatMode: 'none' },
+        true,
+        false
+      );
+
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const [, init2] = fetchSpy.mock.calls[1];
+      const body2 = JSON.parse(init2?.body as string);
+      expect(body2.position).toBe(34);
+    });
+
+    it('holad_syncState preserves active hydrated device local queue, currentIndex, and initialPosition on reconnect', () => {
+      useHoladStore.getState().connect('room-preserve-active');
+      const syncHandler = socketEventHandlers['holad_syncState'];
+      expect(syncHandler).toBeDefined();
+
+      const myId = useHoladStore.getState().deviceId;
+      useHoladStore.setState({ activeDeviceId: myId });
+
+      const localA = createMockTrack('local-a', 'Local A', 180);
+      const localB = createMockTrack('local-b', 'Local B', 240);
+      usePlayerStore.setState({
+        queue: [localA, localB],
+        originalQueue: [localA, localB],
+        currentIndex: 1,
+        initialPosition: 75000,
+        isPlaying: true,
+        isSessionHydrated: true,
+        hasActiveOfflinePlayback: false,
+      });
+      useAudioStore.setState({ duration: 240, progress: 50 }); // 120s
+
+      // Server sends stale snapshot on reconnect (same activeDeviceId, old queue/index/position)
+      syncHandler({
+        roomId: 'room-preserve-active',
+        activeDeviceId: myId,
+        trackId: 'local-a',
+        currentIndex: 0,
+        queue: [{ id: 'local-a', title: 'Local A', artist: 'Artist', duration: 180 }],
+        positionMs: 0,
+        timestamp: Date.now(),
+        isPlaying: true,
+        playbackRate: 1,
+        version: 10,
+      });
+
+      const playerState = usePlayerStore.getState();
+      expect(playerState.queue.map((t) => t.id)).toEqual(['local-a', 'local-b']);
+      expect(playerState.originalQueue.map((t) => t.id)).toEqual(['local-a', 'local-b']);
+      expect(playerState.currentIndex).toBe(1);
+      expect(playerState.initialPosition).toBe(75000);
+      expect(useAudioStore.getState().progress).toBe(50);
+    });
+
+    it('delays isOfflinePending toast by 8s and cancels if device recovers within 8s', () => {
+      vi.useFakeTimers();
+      try {
+        const toastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '' as any);
+
+        useHoladStore.getState().connect('room-offline-pending-delay');
+        const devicesHandler = socketEventHandlers['holad_devices'];
+        expect(devicesHandler).toBeDefined();
+
+        // Active device becomes isOfflinePending
+        devicesHandler({
+          activeDeviceId: 'other-dev',
+          devices: [{ id: 'other-dev', name: 'Desktop', isOfflinePending: true }],
+        });
+
+        // Not shown immediately or before 8s
+        expect(toastSpy).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(7999);
+        expect(toastSpy).not.toHaveBeenCalled();
+
+        // Device recovers at 7.999s -> timer cancelled
+        devicesHandler({
+          activeDeviceId: 'other-dev',
+          devices: [{ id: 'other-dev', name: 'Desktop', isOfflinePending: false }],
+        });
+
+        vi.advanceTimersByTime(5000);
+        expect(toastSpy).not.toHaveBeenCalled();
+
+        // Now becomes isOfflinePending again and stays pending for 8s -> toast fires
+        devicesHandler({
+          activeDeviceId: 'other-dev',
+          devices: [{ id: 'other-dev', name: 'Desktop', isOfflinePending: true }],
+        });
+        vi.advanceTimersByTime(8000);
+        expect(toastSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows isOfflinePending toast immediately when sendRemoteCommand targets an offline-pending device', () => {
+      const toastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '' as any);
+
+      useHoladStore.getState().connect('room-offline-pending-immediate');
+      useHoladStore.setState({
+        activeDeviceId: 'other-dev',
+        devices: [{ id: 'other-dev', name: 'Desktop', isOfflinePending: true } as any],
+      });
+
+      useHoladStore.getState().sendRemoteCommand('play');
+      expect(toastSpy).toHaveBeenCalledTimes(1);
     });
   });
 });
