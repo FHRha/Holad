@@ -73,8 +73,15 @@ export function attachConnectWsServer(opts: ConnectWsServerOptions): {
     } catch {
       pathname = (req.url || '').split('?')[0] || '';
     }
-    if (pathname === '/api/connect-ws') return true;
-    if (normalizedBase && pathname === `${normalizedBase}/api/connect-ws`) return true;
+    const pathLower = pathname.toLowerCase();
+    if (pathLower === '/api/connect-ws') return true;
+    if (pathLower === '/holad/api/connect-ws') return true;
+    if (normalizedBase && pathLower === `${normalizedBase.toLowerCase()}/api/connect-ws`) return true;
+    const forwardedPrefix = typeof req.headers?.['x-forwarded-prefix'] === 'string'
+      ? req.headers['x-forwarded-prefix'].trim().replace(/\/$/, '').toLowerCase()
+      : '';
+    if (forwardedPrefix && pathLower === `${forwardedPrefix}/api/connect-ws`) return true;
+    if (/^\/[^/]+\/api\/connect-ws$/i.test(pathname)) return true;
     return false;
   };
 

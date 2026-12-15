@@ -24,7 +24,10 @@
           "get_linux_package_type",
           "set_discord_client_id",
           "set_discord_rpc_enabled",
-          "update_discord_activity"
+          "update_discord_activity",
+          "connect_ws_connect",
+          "connect_ws_send",
+          "connect_ws_disconnect"
         ],
         "deny": []
       }
