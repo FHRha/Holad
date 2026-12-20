@@ -82,6 +82,8 @@ pub struct NativeQueueItem {
     pub stream_url: String,
     #[serde(default, alias = "cover_url")]
     pub cover_url: Option<String>,
+    #[serde(default, alias = "is_unavailable")]
+    pub is_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -93,6 +95,95 @@ pub struct NativeQueueState {
     pub is_shuffle: bool,
     #[serde(default)]
     pub is_jam_follower: bool,
+    #[serde(default)]
+    pub is_speaker_dj: bool,
+    #[serde(default)]
+    pub is_explicitly_passive: bool,
+    #[serde(default)]
+    pub last_client_revision: u64,
+    #[serde(default)]
+    pub native_advanced_since_rev: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeAudioTransitionSettings {
+    pub crossfade_enabled: bool,
+    pub crossfade_duration_secs: f64,
+    pub crossfade_curve: String,
+    pub crossfade_tension_x: Option<f32>,
+    pub crossfade_tension_y: Option<f32>,
+    pub gapless_enabled: bool,
+    pub preload_enabled: bool,
+    pub preload_lookahead_secs: f64,
+    pub network_preload_allowed: bool,
+    pub volume_multiplier: f32,
+}
+
+impl Default for NativeAudioTransitionSettings {
+    fn default() -> Self {
+        Self {
+            crossfade_enabled: false,
+            crossfade_duration_secs: 3.0,
+            crossfade_curve: "equalPower".to_string(),
+            crossfade_tension_x: None,
+            crossfade_tension_y: None,
+            gapless_enabled: false,
+            preload_enabled: true,
+            preload_lookahead_secs: 15.0,
+            network_preload_allowed: true,
+            volume_multiplier: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSleepTimer {
+    pub mode: String, // "none" | "time" | "track_end"
+    pub end_time_ms: Option<u64>,
+}
+
+impl Default for NativeSleepTimer {
+    fn default() -> Self {
+        Self {
+            mode: "none".to_string(),
+            end_time_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PrematureEofRetryState {
+    pub track_url: String,
+    pub attempts: u32,
+    pub retry_pending: bool,
+}
+
+pub const MAX_STREAM_RETRIES: u32 = 4;
+pub const STREAM_RETRY_DELAYS_MS: [u64; 4] = [1500, 3000, 6000, 12000];
+
+pub fn is_premature_eof(duration_secs: f64, current_time_secs: f64) -> bool {
+    duration_secs > 3.0 && current_time_secs < duration_secs - 2.5
+}
+
+pub fn next_stream_retry_delay_ms(attempt: u32) -> Option<u64> {
+    STREAM_RETRY_DELAYS_MS.get(attempt as usize).copied()
+}
+
+pub fn normalize_sleep_timer_mode(mode: &str) -> String {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "time" => "time".to_string(),
+        "track_end" | "trackend" => "track_end".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 static GLOBAL_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
@@ -107,6 +198,8 @@ pub struct NativePlaybackStateChangedPayload {
     pub is_playing: bool,
     pub position_sec: f64,
     pub track_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +229,9 @@ pub struct ConnectWsManager {
     queue: Arc<Mutex<NativeQueueState>>,
     is_active_device: Arc<AtomicBool>,
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
+    transition_settings: Arc<Mutex<NativeAudioTransitionSettings>>,
+    sleep_timer: Arc<Mutex<NativeSleepTimer>>,
+    retry_state: Arc<Mutex<PrematureEofRetryState>>,
 }
 
 impl Default for ConnectWsManager {
@@ -155,9 +251,16 @@ impl ConnectWsManager {
                 repeat_mode: "off".to_string(),
                 is_shuffle: false,
                 is_jam_follower: false,
+                is_speaker_dj: false,
+                is_explicitly_passive: false,
+                last_client_revision: 0,
+                native_advanced_since_rev: false,
             })),
             is_active_device: Arc::new(AtomicBool::new(false)),
             active_config: Arc::new(Mutex::new(None)),
+            transition_settings: Arc::new(Mutex::new(NativeAudioTransitionSettings::default())),
+            sleep_timer: Arc::new(Mutex::new(NativeSleepTimer::default())),
+            retry_state: Arc::new(Mutex::new(PrematureEofRetryState::default())),
         }
     }
 
@@ -250,7 +353,7 @@ pub fn compute_next_index(
     len: usize,
     current_index: i64,
     repeat_mode: &str,
-    is_shuffle: bool,
+    _is_shuffle: bool,
     manual: bool,
 ) -> Option<usize> {
     if len == 0 || current_index < 0 {
@@ -262,18 +365,6 @@ pub fn compute_next_index(
         return Some(cur);
     }
 
-    if is_shuffle && len > 1 {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(1);
-        let mut candidate = nanos % len;
-        if candidate == cur {
-            candidate = (cur + 1) % len;
-        }
-        return Some(candidate);
-    }
-
     if cur + 1 < len {
         Some(cur + 1)
     } else if mode == "all" {
@@ -281,6 +372,44 @@ pub fn compute_next_index(
     } else {
         None
     }
+}
+
+pub fn compute_next_available_index(
+    items: &[NativeQueueItem],
+    current_index: i64,
+    repeat_mode: &str,
+    manual: bool,
+) -> Option<usize> {
+    let len = items.len();
+    if len == 0 || current_index < 0 {
+        return None;
+    }
+    let cur = (current_index as usize).min(len - 1);
+    let mode = normalize_repeat_mode(repeat_mode);
+    if mode == "one" && !manual {
+        return if items[cur].is_unavailable {
+            None
+        } else {
+            Some(cur)
+        };
+    }
+
+    for step in 1..=len {
+        let candidate = cur + step;
+        if candidate < len {
+            if !items[candidate].is_unavailable {
+                return Some(candidate);
+            }
+        } else if mode == "all" {
+            let wrapped = candidate % len;
+            if !items[wrapped].is_unavailable {
+                return Some(wrapped);
+            }
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 pub fn compute_prev_index(len: usize, current_index: i64, repeat_mode: &str) -> Option<usize> {
@@ -297,6 +426,44 @@ pub fn compute_prev_index(len: usize, current_index: i64, repeat_mode: &str) -> 
     } else {
         Some((current_index as usize - 1).min(len - 1))
     }
+}
+
+pub fn compute_prev_available_index(
+    items: &[NativeQueueItem],
+    current_index: i64,
+    repeat_mode: &str,
+) -> Option<usize> {
+    let len = items.len();
+    if len == 0 {
+        return None;
+    }
+    let mode = normalize_repeat_mode(repeat_mode);
+    let cur = if current_index <= 0 {
+        if mode == "all" {
+            len
+        } else {
+            return items.iter().position(|i| !i.is_unavailable);
+        }
+    } else {
+        (current_index as usize).min(len - 1)
+    };
+
+    for step in 1..=len {
+        if cur >= step {
+            let candidate = cur - step;
+            if !items[candidate].is_unavailable {
+                return Some(candidate);
+            }
+        } else if mode == "all" {
+            let wrapped = (cur + len - (step % len)) % len;
+            if !items[wrapped].is_unavailable {
+                return Some(wrapped);
+            }
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 fn configure_socket_timeout(socket: &WebSocket<MaybeTlsStream<TcpStream>>) {
@@ -426,7 +593,13 @@ fn post_playback_state_sync(
 }
 
 #[cfg(target_os = "android")]
-fn update_android_media_service(item: &NativeQueueItem, is_playing: bool, position_sec: f64) {
+fn update_android_media_service(
+    item: &NativeQueueItem,
+    is_playing: bool,
+    position_sec: f64,
+    playback_rate: f32,
+    is_streaming: bool,
+) {
     let ctx = ndk_context::android_context();
     let vm_ptr = ctx.vm();
     let ctx_ptr = ctx.context();
@@ -469,7 +642,7 @@ fn update_android_media_service(item: &NativeQueueItem, is_playing: bool, positi
         env.call_static_method(
             service_cls,
             "updateFromNative",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DZD)V",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DZDFZ)V",
             &[
                 jni::objects::JValue::Object(&title_j),
                 jni::objects::JValue::Object(&artist_j),
@@ -478,13 +651,15 @@ fn update_android_media_service(item: &NativeQueueItem, is_playing: bool, positi
                 jni::objects::JValue::Double(item.duration),
                 jni::objects::JValue::Bool(if is_playing { 1 } else { 0 }),
                 jni::objects::JValue::Double(position_sec),
+                jni::objects::JValue::Float(playback_rate),
+                jni::objects::JValue::Bool(if is_streaming { 1 } else { 0 }),
             ],
         )?;
         Ok(())
     })();
 
     if let Err(e) = result {
-        log::debug!("[ConnectWS] update_android_media_service failed: {}", e);
+        log::warn!("[ConnectWS] update_android_media_service failed: {}", e);
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
@@ -507,7 +682,15 @@ fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_pl
         let _ = media.set_playback_state(is_playing, Some(position_sec));
     }
     #[cfg(target_os = "android")]
-    update_android_media_service(item, is_playing, position_sec);
+    {
+        let playback_rate = app
+            .try_state::<AudioService>()
+            .map(|s| s.player().get_state().playback_rate)
+            .unwrap_or(1.0);
+        let is_streaming = item.stream_url.starts_with("http://")
+            || item.stream_url.starts_with("https://");
+        update_android_media_service(item, is_playing, position_sec, playback_rate, is_streaming);
+    }
 }
 
 fn load_queue_index_async(
@@ -517,6 +700,24 @@ fn load_queue_index_async(
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
     next_index: usize,
 ) {
+    load_queue_index_with_transition(
+        app,
+        queue_arc,
+        is_active_device,
+        active_config,
+        next_index,
+        None,
+    );
+}
+
+fn load_queue_index_with_transition(
+    app: AppHandle,
+    queue_arc: Arc<Mutex<NativeQueueState>>,
+    is_active_device: Arc<AtomicBool>,
+    active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
+    next_index: usize,
+    crossfade_opts: Option<(f64, String, Option<f32>, Option<f32>)>,
+) {
     let (item, queue_snapshot) = {
         let Ok(mut guard) = queue_arc.lock() else {
             return;
@@ -525,8 +726,15 @@ fn load_queue_index_async(
             return;
         }
         guard.current_index = next_index as i64;
+        guard.native_advanced_since_rev = true;
         (guard.items[next_index].clone(), guard.clone())
     };
+
+    if let Some(manager) = app.try_state::<ConnectWsManager>() {
+        if let Ok(mut retry) = manager.retry_state.lock() {
+            *retry = PrematureEofRetryState::default();
+        }
+    }
 
     let payload = NativeQueueChangedPayload {
         current_index: next_index as i64,
@@ -543,7 +751,12 @@ fn load_queue_index_async(
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 audio_service.start_ticker_if_needed(app.clone());
                 let player = audio_service.player();
-                match player.load_source(&item.stream_url, true, None) {
+                let res = if let Some((dur, curve, tx, ty)) = crossfade_opts {
+                    player.crossfade(&item.stream_url, dur, Some(curve.as_str()), tx, ty)
+                } else {
+                    player.load_source(&item.stream_url, true, None)
+                };
+                match res {
                     Ok(state) => {
                         let _ = app.emit("playback-state-changed", state.clone());
                         if is_active_device.load(Ordering::Acquire) && !queue_snapshot.is_jam_follower {
@@ -563,6 +776,25 @@ fn load_queue_index_async(
                     }
                     Err(e) => {
                         log::warn!("[ConnectWS] Native queue load_source failed: {}", e);
+                        update_media_controls_for_item(&app, &item, false, 0.0);
+                        let _ = app.emit(
+                            "native-playback-state-changed",
+                            NativePlaybackStateChangedPayload {
+                                is_playing: false,
+                                position_sec: 0.0,
+                                track_id: Some(item.id.clone()),
+                                error: Some(e),
+                            },
+                        );
+                        let _ = app.emit(
+                            "native-queue-changed",
+                            NativeQueueChangedPayload {
+                                current_index: next_index as i64,
+                                track_id: Some(item.id.clone()),
+                                is_playing: false,
+                                position_sec: 0.0,
+                            },
+                        );
                     }
                 }
             }
@@ -570,18 +802,207 @@ fn load_queue_index_async(
         .ok();
 }
 
+pub fn is_native_playback_controller(app: &AppHandle) -> bool {
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return false;
+    };
+    let Ok(guard) = manager.queue.lock() else {
+        return false;
+    };
+    !guard.is_explicitly_passive
+        && !guard.is_jam_follower
+        && !guard.is_speaker_dj
+        && !guard.items.is_empty()
+}
+
+pub fn get_native_transition_settings(app: &AppHandle) -> NativeAudioTransitionSettings {
+    app.try_state::<ConnectWsManager>()
+        .and_then(|m| m.transition_settings.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
+pub fn get_next_queue_item(app: &AppHandle) -> Option<(usize, NativeQueueItem)> {
+    let manager = app.try_state::<ConnectWsManager>()?;
+    let guard = manager.queue.lock().ok()?;
+    let idx = compute_next_available_index(&guard.items, guard.current_index, &guard.repeat_mode, false)?;
+    Some((idx, guard.items[idx].clone()))
+}
+
+pub fn trigger_native_crossfade_advance(
+    app: &AppHandle,
+    next_index: usize,
+    duration_secs: f64,
+    curve: String,
+    tension_x: Option<f32>,
+    tension_y: Option<f32>,
+) {
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return;
+    };
+    load_queue_index_with_transition(
+        app.clone(),
+        Arc::clone(&manager.queue),
+        Arc::clone(&manager.is_active_device),
+        Arc::clone(&manager.active_config),
+        next_index,
+        Some((duration_secs, curve, tension_x, tension_y)),
+    );
+}
+
+pub fn handle_native_gapless_transition(app: &AppHandle, state: &crate::audio::player::AudioState) {
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return;
+    };
+    let (item_opt, queue_snapshot, new_index) = {
+        let Ok(mut guard) = manager.queue.lock() else {
+            return;
+        };
+        if guard.items.is_empty() {
+            return;
+        }
+        let target_idx = if let Some(ref url) = state.url {
+            guard
+                .items
+                .iter()
+                .position(|i| &i.stream_url == url)
+                .or_else(|| {
+                    compute_next_available_index(
+                        &guard.items,
+                        guard.current_index,
+                        &guard.repeat_mode,
+                        false,
+                    )
+                })
+        } else {
+            compute_next_available_index(
+                &guard.items,
+                guard.current_index,
+                &guard.repeat_mode,
+                false,
+            )
+        };
+        let Some(idx) = target_idx else {
+            return;
+        };
+        guard.current_index = idx as i64;
+        guard.native_advanced_since_rev = true;
+        (Some(guard.items[idx].clone()), guard.clone(), idx as i64)
+    };
+
+    if let Ok(mut retry) = manager.retry_state.lock() {
+        *retry = PrematureEofRetryState::default();
+    }
+
+    if let Some(ref item) = item_opt {
+        let _ = app.emit(
+            "native-queue-changed",
+            NativeQueueChangedPayload {
+                current_index: new_index,
+                track_id: Some(item.id.clone()),
+                is_playing: state.is_playing,
+                position_sec: state.current_time,
+            },
+        );
+        update_media_controls_for_item(app, item, state.is_playing, state.current_time);
+        spawn_background_playback_state_sync(
+            &manager.is_active_device,
+            &manager.active_config,
+            queue_snapshot,
+            Some(item.id.clone()),
+            state.is_playing,
+            state.current_time,
+            state.volume,
+        );
+    }
+}
+
+pub fn check_native_sleep_timer(app: &AppHandle) -> bool {
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return false;
+    };
+    let should_trigger = {
+        let Ok(mut timer) = manager.sleep_timer.lock() else {
+            return false;
+        };
+        if timer.mode == "time" {
+            if let Some(end_ms) = timer.end_time_ms {
+                if current_epoch_ms() >= end_ms {
+                    timer.mode = "none".to_string();
+                    timer.end_time_ms = None;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+
+    if !should_trigger {
+        return false;
+    }
+
+    let (current_item, queue_snapshot) = {
+        let Ok(guard) = manager.queue.lock() else {
+            return false;
+        };
+        let item = if guard.current_index >= 0 {
+            guard.items.get(guard.current_index as usize).cloned()
+        } else {
+            None
+        };
+        (item, guard.clone())
+    };
+
+    if let Some(audio_service) = app.try_state::<AudioService>() {
+        let player = audio_service.player();
+        let state = player.pause().unwrap_or_else(|_| player.get_state());
+        if let Some(ref item) = current_item {
+            update_media_controls_for_item(app, item, false, state.current_time);
+        }
+        let track_id = current_item.as_ref().map(|i| i.id.clone());
+        let _ = app.emit(
+            "native-playback-state-changed",
+            NativePlaybackStateChangedPayload {
+                is_playing: false,
+                position_sec: state.current_time,
+                track_id: track_id.clone(),
+                error: None,
+            },
+        );
+        spawn_background_playback_state_sync(
+            &manager.is_active_device,
+            &manager.active_config,
+            queue_snapshot,
+            track_id,
+            false,
+            state.current_time,
+            state.volume,
+        );
+    }
+
+    let _ = app.emit("native-sleep-timer-ended", serde_json::json!({}));
+    true
+}
+
 pub fn decide_native_track_ended_next_index(
-    is_active_device: bool,
+    _is_active_device: bool,
     queue: &NativeQueueState,
 ) -> Option<usize> {
-    if !is_active_device || queue.is_jam_follower || queue.items.is_empty() {
+    if queue.is_explicitly_passive
+        || queue.is_jam_follower
+        || queue.is_speaker_dj
+        || queue.items.is_empty()
+    {
         return None;
     }
-    compute_next_index(
-        queue.items.len(),
+    compute_next_available_index(
+        &queue.items,
         queue.current_index,
         &queue.repeat_mode,
-        queue.is_shuffle,
         false,
     )
 }
@@ -590,20 +1011,195 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
     let Some(manager) = app.try_state::<ConnectWsManager>() else {
         return false;
     };
+
+    // Check track_end sleep timer first
+    let track_end_timer_triggered = {
+        let Ok(mut timer) = manager.sleep_timer.lock() else {
+            return false;
+        };
+        if timer.mode == "track_end" {
+            timer.mode = "none".to_string();
+            timer.end_time_ms = None;
+            true
+        } else {
+            false
+        }
+    };
+
+    if track_end_timer_triggered {
+        let current_item = manager
+            .queue
+            .lock()
+            .ok()
+            .and_then(|g| {
+                if g.current_index >= 0 {
+                    g.items.get(g.current_index as usize).cloned()
+                } else {
+                    None
+                }
+            });
+        let pos = app
+            .try_state::<AudioService>()
+            .map(|s| s.player().get_state().current_time)
+            .unwrap_or(0.0);
+        if let Some(ref item) = current_item {
+            update_media_controls_for_item(app, item, false, pos);
+        }
+        let _ = app.emit(
+            "native-playback-state-changed",
+            NativePlaybackStateChangedPayload {
+                is_playing: false,
+                position_sec: pos,
+                track_id: current_item.as_ref().map(|i| i.id.clone()),
+                error: None,
+            },
+        );
+        let _ = app.emit("native-sleep-timer-ended", serde_json::json!({}));
+        return true;
+    }
+
     let is_active = manager.is_active_device.load(Ordering::Acquire);
-    let (is_eligible, next_idx) = {
+    let (is_eligible, current_item, next_idx) = {
         let Ok(guard) = manager.queue.lock() else {
             return false;
         };
-        if !is_active || guard.is_jam_follower || guard.items.is_empty() {
-            (false, None)
+        if guard.is_explicitly_passive
+            || guard.is_jam_follower
+            || guard.is_speaker_dj
+            || guard.items.is_empty()
+        {
+            (false, None, None)
         } else {
-            (true, decide_native_track_ended_next_index(is_active, &guard))
+            let cur_item = if guard.current_index >= 0 {
+                guard.items.get(guard.current_index as usize).cloned()
+            } else {
+                None
+            };
+            (
+                true,
+                cur_item,
+                decide_native_track_ended_next_index(is_active, &guard),
+            )
         }
     };
 
     if !is_eligible {
         return false;
+    }
+
+    // Premature EOF guard with bounded exponential retry recovery
+    if let (Some(audio_service), Some(ref cur_item)) =
+        (app.try_state::<AudioService>(), &current_item)
+    {
+        let st = audio_service.player().get_state();
+        if is_premature_eof(st.duration, st.current_time) && !cur_item.stream_url.is_empty() {
+            let retry_plan = {
+                if let Ok(mut retry) = manager.retry_state.lock() {
+                    if retry.track_url != cur_item.stream_url {
+                        retry.track_url = cur_item.stream_url.clone();
+                        retry.attempts = 0;
+                        retry.retry_pending = false;
+                    }
+                    if retry.retry_pending {
+                        Some(None) // already retrying
+                    } else if let Some(delay_ms) = next_stream_retry_delay_ms(retry.attempts) {
+                        retry.attempts += 1;
+                        retry.retry_pending = true;
+                        Some(Some((delay_ms, retry.attempts)))
+                    } else {
+                        // Max retries exhausted -> reset and fall through to skip/stop
+                        *retry = PrematureEofRetryState::default();
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some(plan) = retry_plan {
+                if let Some((delay_ms, attempt_num)) = plan {
+                    log::warn!(
+                        "[ConnectWS] Premature EOF detected ({:.1}s / {:.1}s) for '{}'; scheduling retry #{} in {}ms",
+                        st.current_time,
+                        st.duration,
+                        cur_item.id,
+                        attempt_num,
+                        delay_ms
+                    );
+                    let app_clone = app.clone();
+                    let retry_arc = Arc::clone(&manager.retry_state);
+                    let url_clone = cur_item.stream_url.clone();
+                    let item_clone = cur_item.clone();
+                    let resume_pos = st.current_time;
+                    let expected_gen = st.generation;
+                    std::thread::Builder::new()
+                        .name("holad-stream-retry".to_string())
+                        .spawn(move || {
+                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            if let Ok(mut r) = retry_arc.lock() {
+                                r.retry_pending = false;
+                            }
+                            let Some(svc) = app_clone.try_state::<AudioService>() else {
+                                return;
+                            };
+                            let player = svc.player();
+                            let latest = player.get_state();
+                            if latest.generation != expected_gen
+                                || latest.status == crate::audio::player::PlaybackStatus::Paused
+                                || latest.status == crate::audio::player::PlaybackStatus::Idle
+                            {
+                                return;
+                            }
+                            match player.load_source(&url_clone, true, Some(resume_pos)) {
+                                Ok(new_state) => {
+                                    update_media_controls_for_item(
+                                        &app_clone,
+                                        &item_clone,
+                                        new_state.is_playing,
+                                        new_state.current_time,
+                                    );
+                                    let _ = app_clone.emit("playback-state-changed", new_state.clone());
+                                    let _ = app_clone.emit(
+                                        "native-playback-state-changed",
+                                        NativePlaybackStateChangedPayload {
+                                            is_playing: new_state.is_playing,
+                                            position_sec: new_state.current_time,
+                                            track_id: Some(item_clone.id.clone()),
+                                            error: None,
+                                        },
+                                    );
+                                }
+                                Err(e) => {
+                                    log::warn!(
+                                        "[ConnectWS] Stream retry #{} failed: {}",
+                                        attempt_num,
+                                        e
+                                    );
+                                    update_media_controls_for_item(
+                                        &app_clone,
+                                        &item_clone,
+                                        false,
+                                        resume_pos,
+                                    );
+                                    let _ = app_clone.emit(
+                                        "native-playback-state-changed",
+                                        NativePlaybackStateChangedPayload {
+                                            is_playing: false,
+                                            position_sec: resume_pos,
+                                            track_id: Some(item_clone.id.clone()),
+                                            error: Some(e),
+                                        },
+                                    );
+                                }
+                            }
+                        })
+                        .ok();
+                }
+                return true;
+            }
+        } else if let Ok(mut retry) = manager.retry_state.lock() {
+            *retry = PrematureEofRetryState::default();
+        }
     }
 
     if let Some(idx) = next_idx {
@@ -645,6 +1241,9 @@ pub enum NativeMediaActionPlan {
     LoadIndex(usize),
     Play,
     Pause,
+    Stop,
+    Duck,
+    Unduck,
     Seek(f64),
 }
 
@@ -657,24 +1256,27 @@ pub fn plan_native_media_action(
         return NativeMediaActionPlan::Unhandled;
     }
     match action {
-        "nexttrack" => match compute_next_index(
-            queue.items.len(),
+        "nexttrack" => match compute_next_available_index(
+            &queue.items,
             queue.current_index,
             &queue.repeat_mode,
-            queue.is_shuffle,
             true,
         ) {
             Some(idx) => NativeMediaActionPlan::LoadIndex(idx),
             None => NativeMediaActionPlan::Unhandled,
         },
         "previoustrack" => {
-            match compute_prev_index(queue.items.len(), queue.current_index, &queue.repeat_mode) {
+            match compute_prev_available_index(&queue.items, queue.current_index, &queue.repeat_mode)
+            {
                 Some(idx) => NativeMediaActionPlan::LoadIndex(idx),
                 None => NativeMediaActionPlan::Unhandled,
             }
         }
         "play" => NativeMediaActionPlan::Play,
         "pause" => NativeMediaActionPlan::Pause,
+        "stop" => NativeMediaActionPlan::Stop,
+        "duck" => NativeMediaActionPlan::Duck,
+        "unduck" => NativeMediaActionPlan::Unduck,
         "seekto" => match seek_time_sec {
             Some(sec) if sec.is_finite() && sec >= 0.0 => NativeMediaActionPlan::Seek(sec),
             _ => NativeMediaActionPlan::Unhandled,
@@ -758,28 +1360,108 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
             };
             audio_service.start_ticker_if_needed(app.clone());
             let player = audio_service.player();
-            let state = player.play().unwrap_or_else(|_| player.get_state());
-            if let Some(ref item) = current_item {
-                update_media_controls_for_item(&app, item, state.is_playing, state.current_time);
+            match player.play() {
+                Ok(state) => {
+                    if let Some(ref item) = current_item {
+                        update_media_controls_for_item(
+                            &app,
+                            item,
+                            state.is_playing,
+                            state.current_time,
+                        );
+                    }
+                    let track_id = current_item.as_ref().map(|i| i.id.clone());
+                    let _ = app.emit(
+                        "native-playback-state-changed",
+                        NativePlaybackStateChangedPayload {
+                            is_playing: state.is_playing,
+                            position_sec: state.current_time,
+                            track_id: track_id.clone(),
+                            error: None,
+                        },
+                    );
+                    spawn_background_playback_state_sync(
+                        &manager.is_active_device,
+                        &manager.active_config,
+                        queue_snapshot,
+                        track_id,
+                        state.is_playing,
+                        state.current_time,
+                        state.volume,
+                    );
+                }
+                Err(err) => {
+                    log::warn!("[ConnectWS] Native play failed ({}), reloading current item", err);
+                    let saved_pos = player.get_state().current_time;
+                    if let Some(item) = current_item {
+                        let app_clone = app.clone();
+                        let is_active = Arc::clone(&manager.is_active_device);
+                        let active_cfg = Arc::clone(&manager.active_config);
+                        std::thread::Builder::new()
+                            .name("holad-native-play-reload".to_string())
+                            .spawn(move || {
+                                match player.load_source(&item.stream_url, true, Some(saved_pos)) {
+                                    Ok(state) => {
+                                        update_media_controls_for_item(
+                                            &app_clone,
+                                            &item,
+                                            state.is_playing,
+                                            state.current_time,
+                                        );
+                                        let _ = app_clone.emit("playback-state-changed", state.clone());
+                                        let _ = app_clone.emit(
+                                            "native-playback-state-changed",
+                                            NativePlaybackStateChangedPayload {
+                                                is_playing: state.is_playing,
+                                                position_sec: state.current_time,
+                                                track_id: Some(item.id.clone()),
+                                                error: None,
+                                            },
+                                        );
+                                        spawn_background_playback_state_sync(
+                                            &is_active,
+                                            &active_cfg,
+                                            queue_snapshot,
+                                            Some(item.id.clone()),
+                                            state.is_playing,
+                                            state.current_time,
+                                            state.volume,
+                                        );
+                                    }
+                                    Err(load_err) => {
+                                        log::warn!("[ConnectWS] Reload on play failed: {}", load_err);
+                                        update_media_controls_for_item(
+                                            &app_clone,
+                                            &item,
+                                            false,
+                                            saved_pos,
+                                        );
+                                        let _ = app_clone.emit(
+                                            "native-playback-state-changed",
+                                            NativePlaybackStateChangedPayload {
+                                                is_playing: false,
+                                                position_sec: saved_pos,
+                                                track_id: Some(item.id.clone()),
+                                                error: Some(load_err),
+                                            },
+                                        );
+                                    }
+                                }
+                            })
+                            .ok();
+                    } else {
+                        let _ = app.emit(
+                            "native-playback-state-changed",
+                            NativePlaybackStateChangedPayload {
+                                is_playing: false,
+                                position_sec: saved_pos,
+                                track_id: None,
+                                error: Some(err),
+                            },
+                        );
+                    }
+                }
             }
-            let track_id = current_item.as_ref().map(|i| i.id.clone());
-            let _ = app.emit(
-                "native-playback-state-changed",
-                NativePlaybackStateChangedPayload {
-                    is_playing: state.is_playing,
-                    position_sec: state.current_time,
-                    track_id: track_id.clone(),
-                },
-            );
-            spawn_background_playback_state_sync(
-                &manager.is_active_device,
-                &manager.active_config,
-                queue_snapshot,
-                track_id,
-                state.is_playing,
-                state.current_time,
-                state.volume,
-            );
             true
         }
         NativeMediaActionPlan::Pause => {
@@ -798,6 +1480,7 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
                     is_playing: state.is_playing,
                     position_sec: state.current_time,
                     track_id: track_id.clone(),
+                    error: None,
                 },
             );
             spawn_background_playback_state_sync(
@@ -809,6 +1492,50 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
                 state.current_time,
                 state.volume,
             );
+            true
+        }
+        NativeMediaActionPlan::Stop => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            let player = audio_service.player();
+            let state = player.stop().unwrap_or_else(|_| player.get_state());
+            if let Some(ref item) = current_item {
+                update_media_controls_for_item(&app, item, false, 0.0);
+            }
+            let track_id = current_item.as_ref().map(|i| i.id.clone());
+            let _ = app.emit(
+                "native-playback-state-changed",
+                NativePlaybackStateChangedPayload {
+                    is_playing: false,
+                    position_sec: 0.0,
+                    track_id: track_id.clone(),
+                    error: None,
+                },
+            );
+            spawn_background_playback_state_sync(
+                &manager.is_active_device,
+                &manager.active_config,
+                queue_snapshot,
+                track_id,
+                false,
+                0.0,
+                state.volume,
+            );
+            true
+        }
+        NativeMediaActionPlan::Duck => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            let _ = audio_service.player().set_duck_factor(0.25);
+            true
+        }
+        NativeMediaActionPlan::Unduck => {
+            let Some(audio_service) = app.try_state::<AudioService>() else {
+                return false;
+            };
+            let _ = audio_service.player().set_duck_factor(1.0);
             true
         }
         NativeMediaActionPlan::Seek(sec) => {
@@ -827,6 +1554,7 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
                     is_playing: state.is_playing,
                     position_sec: state.current_time,
                     track_id,
+                    error: None,
                 },
             );
             true
@@ -913,13 +1641,67 @@ fn execute_remote_command(
         return false;
     };
 
+    let (current_item, queue_snapshot) = {
+        let Ok(guard) = queue_arc.lock() else {
+            return false;
+        };
+        let item = if guard.current_index >= 0 {
+            guard.items.get(guard.current_index as usize).cloned()
+        } else {
+            None
+        };
+        (item, guard.clone())
+    };
+
+    let notify_after = |app_h: &AppHandle,
+                        item: &Option<NativeQueueItem>,
+                        is_active: &Arc<AtomicBool>,
+                        active_cfg: &Arc<Mutex<Option<ConnectWsConfig>>>,
+                        q_snap: NativeQueueState,
+                        state: &crate::audio::player::AudioState,
+                        error: Option<String>| {
+        if let Some(ref it) = item {
+            update_media_controls_for_item(app_h, it, state.is_playing, state.current_time);
+        }
+        let track_id = item.as_ref().map(|i| i.id.clone());
+        let _ = app_h.emit(
+            "native-playback-state-changed",
+            NativePlaybackStateChangedPayload {
+                is_playing: state.is_playing,
+                position_sec: state.current_time,
+                track_id: track_id.clone(),
+                error,
+            },
+        );
+        spawn_background_playback_state_sync(
+            is_active,
+            active_cfg,
+            q_snap,
+            track_id,
+            state.is_playing,
+            state.current_time,
+            state.volume,
+        );
+    };
+
     match cmd.as_str() {
         "play" => {
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 audio_service.start_ticker_if_needed(app.clone());
                 let player = audio_service.player();
+                let app_c = app.clone();
+                let is_active_c = Arc::clone(is_active_device);
+                let active_cfg_c = Arc::clone(active_config);
                 std::thread::spawn(move || {
-                    let _ = player.play();
+                    match player.play() {
+                        Ok(state) => {
+                            notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, None);
+                        }
+                        Err(e) => {
+                            let state = player.get_state();
+                            notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, Some(e));
+                        }
+                    }
                 });
             }
             true
@@ -927,8 +1709,12 @@ fn execute_remote_command(
         "pause" => {
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 let player = audio_service.player();
+                let app_c = app.clone();
+                let is_active_c = Arc::clone(is_active_device);
+                let active_cfg_c = Arc::clone(active_config);
                 std::thread::spawn(move || {
-                    let _ = player.pause();
+                    let state = player.pause().unwrap_or_else(|_| player.get_state());
+                    notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, None);
                 });
             }
             true
@@ -937,13 +1723,20 @@ fn execute_remote_command(
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 audio_service.start_ticker_if_needed(app.clone());
                 let player = audio_service.player();
+                let app_c = app.clone();
+                let is_active_c = Arc::clone(is_active_device);
+                let active_cfg_c = Arc::clone(active_config);
                 std::thread::spawn(move || {
-                    let state = player.get_state();
-                    if state.is_playing {
-                        let _ = player.pause();
+                    let cur = player.get_state();
+                    let (state, err) = if cur.is_playing {
+                        (player.pause().unwrap_or_else(|_| player.get_state()), None)
                     } else {
-                        let _ = player.play();
-                    }
+                        match player.play() {
+                            Ok(st) => (st, None),
+                            Err(e) => (player.get_state(), Some(e)),
+                        }
+                    };
+                    notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, err);
                 });
             }
             true
@@ -953,8 +1746,12 @@ fn execute_remote_command(
                 if pos.is_finite() && pos >= 0.0 {
                     if let Some(audio_service) = app.try_state::<AudioService>() {
                         let player = audio_service.player();
+                        let app_c = app.clone();
+                        let is_active_c = Arc::clone(is_active_device);
+                        let active_cfg_c = Arc::clone(active_config);
                         std::thread::spawn(move || {
-                            let _ = player.seek(pos);
+                            let state = player.seek(pos).unwrap_or_else(|_| player.get_state());
+                            notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, None);
                         });
                     }
                 }
@@ -964,11 +1761,20 @@ fn execute_remote_command(
         "volume" => {
             if let Some(vol) = extract_f64_param(data, &["volume", "level"]) {
                 if vol.is_finite() {
-                    let clamped = (vol as f32).clamp(0.0, 1.0);
+                    let linear = (vol as f32).clamp(0.0, 1.0);
+                    let mult = app
+                        .try_state::<ConnectWsManager>()
+                        .and_then(|m| m.transition_settings.lock().ok().map(|s| s.volume_multiplier))
+                        .unwrap_or(1.0);
+                    let clamped = (linear.powi(2) * mult).clamp(0.0, 3.0);
                     if let Some(audio_service) = app.try_state::<AudioService>() {
                         let player = audio_service.player();
+                        let app_c = app.clone();
+                        let is_active_c = Arc::clone(is_active_device);
+                        let active_cfg_c = Arc::clone(active_config);
                         std::thread::spawn(move || {
-                            let _ = player.set_volume(clamped);
+                            let state = player.set_volume(clamped).unwrap_or_else(|_| player.get_state());
+                            notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, None);
                         });
                     }
                 }
@@ -980,11 +1786,10 @@ fn execute_remote_command(
                 let Ok(guard) = queue_arc.lock() else {
                     return true;
                 };
-                compute_next_index(
-                    guard.items.len(),
+                compute_next_available_index(
+                    &guard.items,
                     guard.current_index,
                     &guard.repeat_mode,
-                    guard.is_shuffle,
                     true,
                 )
             };
@@ -1004,7 +1809,7 @@ fn execute_remote_command(
                 let Ok(guard) = queue_arc.lock() else {
                     return true;
                 };
-                compute_prev_index(guard.items.len(), guard.current_index, &guard.repeat_mode)
+                compute_prev_available_index(&guard.items, guard.current_index, &guard.repeat_mode)
             };
             if let Some(idx) = prev_idx {
                 load_queue_index_async(
@@ -1451,6 +2256,54 @@ pub fn connect_ws_disconnect(
     Ok(())
 }
 
+pub fn apply_native_queue_sync(
+    guard: &mut NativeQueueState,
+    items: Vec<NativeQueueItem>,
+    current_index: i64,
+    repeat_mode: String,
+    is_shuffle: bool,
+    is_jam_follower: Option<bool>,
+    is_speaker_dj: Option<bool>,
+    revision: Option<u64>,
+    force: Option<bool>,
+    is_explicitly_passive: Option<bool>,
+) -> bool {
+    let is_force = force.unwrap_or(false);
+    let mut preserve_index = false;
+
+    if let Some(rev) = revision {
+        if !is_force && rev < guard.last_client_revision {
+            return false;
+        }
+        if !is_force && rev == guard.last_client_revision && guard.native_advanced_since_rev {
+            preserve_index = true;
+        } else {
+            guard.last_client_revision = rev.max(guard.last_client_revision);
+            guard.native_advanced_since_rev = false;
+        }
+    } else if is_force {
+        guard.native_advanced_since_rev = false;
+    }
+
+    let items_len = items.len() as i64;
+    guard.items = items;
+    if !preserve_index {
+        guard.current_index = current_index;
+    } else if guard.current_index >= items_len {
+        guard.current_index = (items_len - 1).max(-1);
+    }
+    guard.repeat_mode = normalize_repeat_mode(&repeat_mode);
+    guard.is_shuffle = is_shuffle;
+    guard.is_jam_follower = is_jam_follower.unwrap_or(false);
+    if let Some(dj) = is_speaker_dj {
+        guard.is_speaker_dj = dj;
+    }
+    if let Some(passive) = is_explicitly_passive {
+        guard.is_explicitly_passive = passive;
+    }
+    true
+}
+
 #[tauri::command]
 pub fn audio_sync_native_queue(
     manager: State<'_, ConnectWsManager>,
@@ -1459,16 +2312,90 @@ pub fn audio_sync_native_queue(
     repeat_mode: String,
     is_shuffle: bool,
     is_jam_follower: Option<bool>,
+    is_speaker_dj: Option<bool>,
+    revision: Option<u64>,
+    force: Option<bool>,
+    is_explicitly_passive: Option<bool>,
 ) -> Result<(), String> {
     let mut guard = manager
         .queue
         .lock()
         .map_err(|_| "Failed to lock NativeQueueState".to_string())?;
-    guard.items = items;
-    guard.current_index = current_index;
-    guard.repeat_mode = normalize_repeat_mode(&repeat_mode);
-    guard.is_shuffle = is_shuffle;
-    guard.is_jam_follower = is_jam_follower.unwrap_or(false);
+    let _ = apply_native_queue_sync(
+        &mut guard,
+        items,
+        current_index,
+        repeat_mode,
+        is_shuffle,
+        is_jam_follower,
+        is_speaker_dj,
+        revision,
+        force,
+        is_explicitly_passive,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn audio_set_transition_settings(
+    manager: State<'_, ConnectWsManager>,
+    crossfade_enabled: bool,
+    crossfade_duration_secs: f64,
+    crossfade_curve: String,
+    crossfade_tension_x: Option<f32>,
+    crossfade_tension_y: Option<f32>,
+    gapless_enabled: bool,
+    preload_enabled: bool,
+    preload_lookahead_secs: f64,
+    network_preload_allowed: bool,
+    volume_multiplier: f32,
+) -> Result<(), String> {
+    let mut guard = manager
+        .transition_settings
+        .lock()
+        .map_err(|_| "Failed to lock NativeAudioTransitionSettings".to_string())?;
+    guard.crossfade_enabled = crossfade_enabled;
+    guard.crossfade_duration_secs = if crossfade_duration_secs.is_finite() {
+        crossfade_duration_secs.max(0.1)
+    } else {
+        3.0
+    };
+    guard.crossfade_curve = crossfade_curve;
+    guard.crossfade_tension_x = crossfade_tension_x;
+    guard.crossfade_tension_y = crossfade_tension_y;
+    guard.gapless_enabled = gapless_enabled;
+    guard.preload_enabled = preload_enabled;
+    guard.preload_lookahead_secs = if preload_lookahead_secs.is_finite() {
+        preload_lookahead_secs.max(1.0)
+    } else {
+        15.0
+    };
+    guard.network_preload_allowed = network_preload_allowed;
+    guard.volume_multiplier = if volume_multiplier.is_finite() {
+        volume_multiplier.clamp(0.1, 3.0)
+    } else {
+        1.0
+    };
+    Ok(())
+}
+
+#[tauri::command]
+pub fn audio_set_sleep_timer(
+    manager: State<'_, ConnectWsManager>,
+    mode: String,
+    end_time_ms: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = manager
+        .sleep_timer
+        .lock()
+        .map_err(|_| "Failed to lock NativeSleepTimer".to_string())?;
+    let normalized = normalize_sleep_timer_mode(&mode);
+    guard.end_time_ms = if normalized == "time" {
+        end_time_ms
+    } else {
+        None
+    };
+    guard.mode = normalized;
     Ok(())
 }
 
@@ -1531,10 +2458,138 @@ mod tests {
         assert_eq!(compute_next_index(3, 1, "one", false, true), Some(2));
         assert_eq!(compute_next_index(3, 2, "one", false, true), None);
 
-        // Shuffle with multiple items never returns same index
-        let shuffled = compute_next_index(4, 2, "off", true, true).unwrap();
-        assert!(shuffled < 4);
-        assert_ne!(shuffled, 2);
+        // Shuffle flag no longer re-shuffles randomly; advances sequentially
+        assert_eq!(compute_next_index(4, 2, "off", true, true), Some(3));
+        assert_eq!(compute_next_index(4, 3, "all", true, false), Some(0));
+        assert_eq!(compute_next_index(4, 3, "off", true, false), None);
+    }
+
+    #[test]
+    fn test_compute_next_prev_available_skips_unavailable() {
+        let mk = |id: &str, unavail: bool| NativeQueueItem {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist: "A".to_string(),
+            album: "B".to_string(),
+            duration: 180.0,
+            stream_url: format!("https://example.com/{}.mp3", id),
+            cover_url: None,
+            is_unavailable: unavail,
+        };
+        let items = vec![
+            mk("0", false),
+            mk("1", true),
+            mk("2", true),
+            mk("3", false),
+        ];
+        assert_eq!(compute_next_available_index(&items, 0, "off", false), Some(3));
+        assert_eq!(compute_prev_available_index(&items, 3, "off"), Some(0));
+        assert_eq!(compute_next_available_index(&items, 3, "all", false), Some(0));
+        assert_eq!(compute_next_available_index(&items, 3, "off", false), None);
+
+        let all_unavail = vec![mk("0", true), mk("1", true)];
+        assert_eq!(compute_next_available_index(&all_unavail, 0, "all", true), None);
+        assert_eq!(compute_prev_available_index(&all_unavail, 1, "all"), None);
+    }
+
+    #[test]
+    fn test_queue_revision_and_force_rollback_protection() {
+        let mk = |id: &str| NativeQueueItem {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist: "A".to_string(),
+            album: "B".to_string(),
+            duration: 180.0,
+            stream_url: format!("https://example.com/{}.mp3", id),
+            cover_url: None,
+            is_unavailable: false,
+        };
+        let mut q = NativeQueueState::default();
+        let items = vec![mk("0"), mk("1"), mk("2")];
+
+        // Initial sync at rev 5, index 0
+        assert!(apply_native_queue_sync(
+            &mut q,
+            items.clone(),
+            0,
+            "off".to_string(),
+            false,
+            Some(false),
+            Some(false),
+            Some(5),
+            Some(false),
+            Some(false),
+        ));
+        assert_eq!(q.current_index, 0);
+        assert_eq!(q.last_client_revision, 5);
+
+        // Stale delayed sync with rev 4 is ignored
+        assert!(!apply_native_queue_sync(
+            &mut q,
+            items.clone(),
+            2,
+            "off".to_string(),
+            false,
+            Some(false),
+            Some(false),
+            Some(4),
+            Some(false),
+            Some(false),
+        ));
+        assert_eq!(q.current_index, 0);
+        assert_eq!(q.last_client_revision, 5);
+
+        // Rust advances natively to index 1
+        q.current_index = 1;
+        q.native_advanced_since_rev = true;
+
+        // Non-force sync with same rev 5 must NOT roll back current_index to 0
+        assert!(apply_native_queue_sync(
+            &mut q,
+            items.clone(),
+            0,
+            "all".to_string(),
+            true,
+            Some(false),
+            Some(false),
+            Some(5),
+            Some(false),
+            Some(false),
+        ));
+        assert_eq!(q.current_index, 1);
+        assert_eq!(q.repeat_mode, "all");
+        assert!(q.is_shuffle);
+
+        // Force sync overrides current_index even with older/same rev
+        assert!(apply_native_queue_sync(
+            &mut q,
+            items,
+            2,
+            "off".to_string(),
+            false,
+            Some(false),
+            Some(false),
+            Some(5),
+            Some(true),
+            Some(false),
+        ));
+        assert_eq!(q.current_index, 2);
+        assert!(!q.native_advanced_since_rev);
+    }
+
+    #[test]
+    fn test_premature_eof_guard_and_retry_delays() {
+        assert!(is_premature_eof(180.0, 45.0));
+        assert!(!is_premature_eof(180.0, 178.0));
+        assert!(!is_premature_eof(180.0, 180.0));
+        assert!(!is_premature_eof(2.5, 0.5)); // Too short to guard
+        assert!(!is_premature_eof(0.0, 0.0));
+
+        assert_eq!(next_stream_retry_delay_ms(0), Some(1500));
+        assert_eq!(next_stream_retry_delay_ms(1), Some(3000));
+        assert_eq!(next_stream_retry_delay_ms(2), Some(6000));
+        assert_eq!(next_stream_retry_delay_ms(3), Some(12000));
+        assert_eq!(next_stream_retry_delay_ms(4), None);
     }
 
     #[test]
@@ -1623,6 +2678,7 @@ mod tests {
             duration: 180.0,
             stream_url: "https://example.com/1.mp3".to_string(),
             cover_url: None,
+            is_unavailable: false,
         };
         let mut queue = NativeQueueState {
             items: vec![item.clone(), item],
@@ -1630,10 +2686,23 @@ mod tests {
             repeat_mode: "off".to_string(),
             is_shuffle: false,
             is_jam_follower: false,
+            is_speaker_dj: false,
+            is_explicitly_passive: false,
+            last_client_revision: 0,
+            native_advanced_since_rev: false,
         };
 
-        assert_eq!(decide_native_track_ended_next_index(false, &queue), None);
+        // Standalone offline (is_active_device=false, is_explicitly_passive=false) STILL auto-advances
+        assert_eq!(decide_native_track_ended_next_index(false, &queue), Some(1));
         assert_eq!(decide_native_track_ended_next_index(true, &queue), Some(1));
+
+        queue.is_explicitly_passive = true;
+        assert_eq!(decide_native_track_ended_next_index(true, &queue), None);
+        queue.is_explicitly_passive = false;
+
+        queue.is_speaker_dj = true;
+        assert_eq!(decide_native_track_ended_next_index(true, &queue), None);
+        queue.is_speaker_dj = false;
 
         queue.is_jam_follower = true;
         assert_eq!(decide_native_track_ended_next_index(true, &queue), None);
@@ -1657,6 +2726,7 @@ mod tests {
             duration: 180.0,
             stream_url: "https://example.com/1.mp3".to_string(),
             cover_url: None,
+            is_unavailable: false,
         };
         let mut queue = NativeQueueState {
             items: Vec::new(),
@@ -1664,6 +2734,10 @@ mod tests {
             repeat_mode: "off".to_string(),
             is_shuffle: false,
             is_jam_follower: false,
+            is_speaker_dj: false,
+            is_explicitly_passive: false,
+            last_client_revision: 0,
+            native_advanced_since_rev: false,
         };
 
         // Empty queue -> Unhandled
@@ -1705,6 +2779,18 @@ mod tests {
         assert_eq!(
             plan_native_media_action(&queue, "pause", None),
             NativeMediaActionPlan::Pause
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "stop", None),
+            NativeMediaActionPlan::Stop
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "duck", None),
+            NativeMediaActionPlan::Duck
+        );
+        assert_eq!(
+            plan_native_media_action(&queue, "unduck", None),
+            NativeMediaActionPlan::Unduck
         );
         assert_eq!(
             plan_native_media_action(&queue, "seekto", Some(42.5)),

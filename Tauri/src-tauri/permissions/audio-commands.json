@@ -27,7 +27,9 @@
           "desktop_media_set_metadata",
           "desktop_media_set_state",
           "download_file_to_path",
-          "audio_sync_native_queue"
+          "audio_sync_native_queue",
+          "audio_set_transition_settings",
+          "audio_set_sleep_timer"
         ],
         "deny": []
       }

@@ -45,19 +45,11 @@ export class TauriAudioBackend implements IAudioEngine {
     private transitionStartedAt: number = 0;
     private userPaused: boolean = false;
     private transitionTimeoutId: any = null;
-    private proactivePreloadTimeoutId: any = null;
-    private visibilityHandler: (() => void) | null = null;
     private playToken: number = 0;
     private lastNativeStatus: NativeAudioState['status'] = 'idle';
     private endedHandledForCurrentTrack: boolean = false;
     private lastEndedGeneration: number | null = null;
     private unlistenFns: UnlistenFn[] = [];
-    private preloadedTrackId: string | null = null;
-    private preloadedUrl: string | null = null;
-    private preloadingTrackId: string | null = null;
-    private gaplessQueuedTrackId: string | null = null;
-    private gaplessQueuedUrl: string | null = null;
-    private queueingGaplessTrackId: string | null = null;
     private vizFreqData: Uint8Array = new Uint8Array(VIZ_BIN_COUNT);
     private vizTimeData: Uint8Array = new Uint8Array(VIZ_BIN_COUNT).fill(128);
     private visualizerActive: boolean = false;
@@ -79,7 +71,6 @@ export class TauriAudioBackend implements IAudioEngine {
 
     private constructor() {
         this.setupEventListeners();
-        this.setupVisibilityListener();
     }
 
     public static getInstance(): TauriAudioBackend {
@@ -87,35 +78,6 @@ export class TauriAudioBackend implements IAudioEngine {
             TauriAudioBackend.instance = new TauriAudioBackend();
         }
         return TauriAudioBackend.instance;
-    }
-
-    private setupVisibilityListener(): void {
-        if (typeof document === 'undefined') return;
-        this.visibilityHandler = () => {
-            if (document.visibilityState === 'hidden' && this.isPlaying && !this.isTransitioning()) {
-                this.clearProactivePreloadTimer();
-                this.checkPreloadAndGapless(false);
-            }
-        };
-        document.addEventListener('visibilitychange', this.visibilityHandler);
-    }
-
-    private clearProactivePreloadTimer(): void {
-        if (this.proactivePreloadTimeoutId) {
-            clearTimeout(this.proactivePreloadTimeoutId);
-            this.proactivePreloadTimeoutId = null;
-        }
-    }
-
-    private scheduleProactivePreload(delayMs: number = 1500): void {
-        this.clearProactivePreloadTimer();
-        if (!this.isPlaying) return;
-        this.proactivePreloadTimeoutId = setTimeout(() => {
-            this.proactivePreloadTimeoutId = null;
-            if (this.isPlaying && !this.isTransitioning()) {
-                this.checkPreloadAndGapless(false);
-            }
-        }, delayMs);
     }
 
     private updateBufferedPercent(pct: number | undefined): void {
@@ -143,7 +105,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 }
                 this.updateBufferedPercent(payload.bufferedPercent);
                 this.emit('timeupdate', this.currentTime, this.activeTrackId);
-                this.checkPreloadAndGapless(false);
             });
             this.unlistenFns.push(unlistenTime);
 
@@ -264,10 +225,7 @@ export class TauriAudioBackend implements IAudioEngine {
 
                 const pStore = usePlayerStore.getState();
                 let matchedTrack: any = null;
-                if (this.gaplessQueuedTrackId) {
-                    matchedTrack = pStore.queue.find((t: any) => t?.id === this.gaplessQueuedTrackId) || null;
-                }
-                if (!matchedTrack && payload.url) {
+                if (payload.url) {
                     matchedTrack = pStore.queue.find((t: any) => (t?.streamUrl || t?.src) === payload.url) || null;
                 }
                 if (!matchedTrack) {
@@ -283,30 +241,19 @@ export class TauriAudioBackend implements IAudioEngine {
                 if (matchedTrack) {
                     this.currentTrack = matchedTrack;
                     this.activeTrackId = matchedTrack.id || null;
-                } else if (this.gaplessQueuedTrackId) {
-                    this.activeTrackId = this.gaplessQueuedTrackId;
                 }
-                this.activeTrackUrl = payload.url || this.gaplessQueuedUrl || this.activeTrackUrl;
+                this.activeTrackUrl = payload.url || this.activeTrackUrl;
                 this.currentTime = payload.currentTime ?? 0;
                 this.duration = payload.duration > 0 ? payload.duration : (matchedTrack?.duration || 0);
                 this.isPlaying = payload.isPlaying ?? true;
 
                 this.updateBufferedPercent(payload.bufferedPercent);
 
-                this.preloadedTrackId = null;
-                this.preloadedUrl = null;
-                this.gaplessQueuedTrackId = null;
-                this.gaplessQueuedUrl = null;
-
                 if (this.duration > 0) {
                     this.emit('durationchange', this.duration);
                 }
                 this.emit('timeupdate', this.currentTime, this.activeTrackId);
                 this.emit('trackTransitioned', this.activeTrackId, payload);
-
-                if (this.isPlaying) {
-                    this.scheduleProactivePreload(800);
-                }
             });
             this.unlistenFns.push(unlistenTransitioned);
         } catch (err) {
@@ -329,7 +276,6 @@ export class TauriAudioBackend implements IAudioEngine {
         const startPos = options.startTime || 0;
         this.currentTime = startPos;
         this.duration = typeof track?.duration === 'number' && track.duration > 0 ? track.duration : 0;
-        this.clearProactivePreloadTimer();
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
         this.lastNativeStatus = 'loading';
@@ -363,10 +309,6 @@ export class TauriAudioBackend implements IAudioEngine {
         this.activeTrackUrl = streamUrl;
         this.lastNativeStatus = 'loading';
         this.currentTime = startPos;
-        this.preloadedTrackId = null;
-        this.preloadedUrl = null;
-        this.gaplessQueuedTrackId = null;
-        this.gaplessQueuedUrl = null;
 
         const isGapless = Boolean(this.settings.isGaplessEnabled);
         const shouldCrossfade = !isGapless && !options.immediate && (options.crossfade || this.settings.isCrossfadeEnabled) && this.isPlaying && autoplay;
@@ -427,9 +369,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 }
                 this.isTransitioningActive = false;
                 this.transitionStartedAt = 0;
-                if (this.isPlaying) {
-                    this.scheduleProactivePreload(Math.max(1500, crossfadeDur * 1000));
-                }
                 return;
             } catch (e) {
                 if (this.playToken !== currentToken) return;
@@ -474,9 +413,6 @@ export class TauriAudioBackend implements IAudioEngine {
             if (this.duration > 0) {
                 this.emit('durationchange', this.duration);
             }
-            if (this.isPlaying) {
-                this.scheduleProactivePreload(1500);
-            }
         } catch (e) {
             if (this.playToken !== currentToken) return;
             console.error('[TauriAudioBackend] audio_load error:', e);
@@ -495,7 +431,6 @@ export class TauriAudioBackend implements IAudioEngine {
         }
         this.isTransitioningActive = false;
         this.transitionStartedAt = 0;
-        this.clearProactivePreloadTimer();
         this.stopVisualizer();
         console.log('[TauriAudioBackend] Pausing playback via audio_pause');
         invoke<NativeAudioState>('audio_pause').catch((e) => {
@@ -516,12 +451,7 @@ export class TauriAudioBackend implements IAudioEngine {
         this.endedHandledForCurrentTrack = false;
         this.lastEndedGeneration = null;
         this.lastNativeStatus = 'idle';
-        this.clearProactivePreloadTimer();
         this.stopVisualizer();
-        this.preloadedTrackId = null;
-        this.preloadedUrl = null;
-        this.gaplessQueuedTrackId = null;
-        this.gaplessQueuedUrl = null;
         invoke<NativeAudioState>('audio_stop').catch((e) => {
             console.warn('[TauriAudioBackend] audio_stop error:', e);
         });
@@ -539,9 +469,6 @@ export class TauriAudioBackend implements IAudioEngine {
                 this.isPlaying = state.isPlaying;
                 this.lastNativeStatus = state.status;
                 this.currentTime = state.currentTime;
-            }
-            if (this.isPlaying) {
-                this.scheduleProactivePreload(1500);
             }
         } catch (e: any) {
             console.warn('[TauriAudioBackend] audio_play resume error:', e);
@@ -634,24 +561,8 @@ export class TauriAudioBackend implements IAudioEngine {
         await invoke<NativeAudioState>('audio_set_output_device', { deviceId });
     }
 
-    public async preloadNextTrack(track: any, forceGapless: boolean = false): Promise<void> {
+    public async preloadNextTrack(track: any, _forceGapless: boolean = false): Promise<void> {
         if (!track) return;
-        const trackId: string | null = track?.id || null;
-        if (trackId && (this.preloadedTrackId === trackId || this.preloadingTrackId === trackId)) {
-            if (
-                trackId &&
-                this.preloadedUrl &&
-                this.gaplessQueuedTrackId !== trackId &&
-                this.queueingGaplessTrackId !== trackId &&
-                (forceGapless || this.isWithinPreloadLookahead()) &&
-                this.shouldQueueGaplessNow(forceGapless)
-            ) {
-                await this.queueGaplessTrack(trackId, this.preloadedUrl);
-            }
-            return;
-        }
-        this.preloadingTrackId = trackId;
-
         try {
             let streamUrl = track?.streamUrl || track?.src;
             if (!streamUrl && track?.id) {
@@ -660,45 +571,13 @@ export class TauriAudioBackend implements IAudioEngine {
                 streamUrl = resolved.src;
             }
             if (!streamUrl) return;
-
             await invoke<NativeAudioState>('audio_preload', { url: streamUrl });
-            this.preloadedTrackId = trackId;
-            this.preloadedUrl = streamUrl;
-
-            if (
-                trackId &&
-                (forceGapless || this.isWithinPreloadLookahead()) &&
-                this.shouldQueueGaplessNow(forceGapless)
-            ) {
-                await this.queueGaplessTrack(trackId, streamUrl);
-            }
         } catch (err) {
             console.warn('[TauriAudioBackend] Failed to preload track:', err);
-        } finally {
-            if (this.preloadingTrackId === trackId) {
-                this.preloadingTrackId = null;
-            }
         }
     }
 
-    private isWithinPreloadLookahead(): boolean {
-        if (this.duration <= 0) return false;
-        const lookahead = Math.max(
-            this.settings.preloadLookaheadSeconds ?? 15,
-            (this.settings.crossfadeDuration || 0) + 2,
-        );
-        return this.duration - this.currentTime <= lookahead;
-    }
-
-    private shouldQueueGaplessNow(_forceBackgroundSafety: boolean): boolean {
-        if (this.lastNativeStatus !== 'playing' || this.currentTime <= 0.5) return false;
-        if (this.settings.isGaplessEnabled) return true;
-        if (!this.settings.isCrossfadeEnabled) return true;
-        if (typeof document !== 'undefined' && document.hidden) return true;
-        return false;
-    }
-
-    private canPreloadOnCurrentNetwork(): boolean {
+    private isNetworkPreloadAllowed(): boolean {
         const sStore = useSettingsStore.getState();
         if (sStore.preloadMode === 'disabled') return false;
         if (sStore.preloadMode === 'wifi_only' && typeof navigator !== 'undefined' && (navigator as any).connection) {
@@ -706,59 +585,6 @@ export class TauriAudioBackend implements IAudioEngine {
             if (conn.type === 'cellular' || ['slow-2g', '2g', '3g', '4g'].includes(conn.effectiveType) || conn.saveData) return false;
         }
         return true;
-    }
-
-    private async queueGaplessTrack(trackId: string, streamUrl: string): Promise<void> {
-        if (this.gaplessQueuedTrackId === trackId || this.queueingGaplessTrackId === trackId) {
-            return;
-        }
-        this.queueingGaplessTrackId = trackId;
-        try {
-            await invoke<NativeAudioState>('audio_queue_gapless', { url: streamUrl });
-            this.gaplessQueuedTrackId = trackId;
-            this.gaplessQueuedUrl = streamUrl;
-        } catch (err) {
-            console.warn('[TauriAudioBackend] audio_queue_gapless error:', err);
-        } finally {
-            if (this.queueingGaplessTrackId === trackId) {
-                this.queueingGaplessTrackId = null;
-            }
-        }
-    }
-
-    private checkPreloadAndGapless(proactive: boolean = false): void {
-        const allowPreload = this.settings.preloadNextTrack || this.settings.isGaplessEnabled;
-        if (!allowPreload) return;
-        if (this.isTransitioning()) return;
-        if (!proactive && !this.isWithinPreloadLookahead()) return;
-        if (!this.canPreloadOnCurrentNetwork() && !this.settings.isGaplessEnabled) return;
-
-        const pStore = usePlayerStore.getState();
-        if (pStore.repeatMode === 'one') return;
-
-        let nextIdx = pStore.currentIndex + 1;
-        if (nextIdx >= pStore.queue.length) {
-            if (pStore.repeatMode === 'all') {
-                nextIdx = 0;
-            } else {
-                return;
-            }
-        }
-
-        const nextTrk = pStore.queue[nextIdx];
-        if (!nextTrk || nextTrk.id === this.activeTrackId || nextTrk.isUnavailable) return;
-
-        if (this.preloadedTrackId !== nextTrk.id && this.preloadingTrackId !== nextTrk.id) {
-            void this.preloadNextTrack(nextTrk, proactive);
-        } else if (
-            this.preloadedTrackId === nextTrk.id &&
-            this.preloadedUrl &&
-            this.gaplessQueuedTrackId !== nextTrk.id &&
-            this.queueingGaplessTrackId !== nextTrk.id &&
-            this.shouldQueueGaplessNow(proactive)
-        ) {
-            void this.queueGaplessTrack(nextTrk.id, this.preloadedUrl);
-        }
     }
 
     public updateSettings(settings: Partial<AudioEngineSettings>): void {
@@ -786,8 +612,28 @@ export class TauriAudioBackend implements IAudioEngine {
             });
         }
 
-        if (this.isPlaying && !this.isTransitioning()) {
-            this.scheduleProactivePreload(500);
+        const hasTransitionUpdate =
+            settings.isCrossfadeEnabled !== undefined ||
+            settings.crossfadeDuration !== undefined ||
+            settings.crossfadeCurve !== undefined ||
+            settings.crossfadeTension !== undefined ||
+            settings.isGaplessEnabled !== undefined ||
+            settings.preloadNextTrack !== undefined ||
+            settings.preloadLookaheadSeconds !== undefined;
+
+        if (hasTransitionUpdate) {
+            invoke('audio_set_transition_settings', {
+                crossfadeEnabled: Boolean(this.settings.isCrossfadeEnabled && !this.settings.isGaplessEnabled),
+                crossfadeDurationSecs: this.settings.crossfadeDuration || 0,
+                crossfadeCurve: this.settings.crossfadeCurve || 'equalPower',
+                crossfadeTensionX: this.settings.crossfadeTension?.x,
+                crossfadeTensionY: this.settings.crossfadeTension?.y,
+                gaplessEnabled: Boolean(this.settings.isGaplessEnabled),
+                preloadEnabled: Boolean(this.settings.preloadNextTrack || this.settings.isGaplessEnabled),
+                preloadLookaheadSecs: this.settings.preloadLookaheadSeconds ?? 15,
+                networkPreloadAllowed: this.isNetworkPreloadAllowed(),
+                volumeMultiplier: this.volumeMultiplier,
+            }).catch(() => {});
         }
     }
 
@@ -945,11 +791,6 @@ export class TauriAudioBackend implements IAudioEngine {
 
     public destroy(): void {
         this.stopVisualizer();
-        this.clearProactivePreloadTimer();
-        if (this.visibilityHandler && typeof document !== 'undefined') {
-            document.removeEventListener('visibilitychange', this.visibilityHandler);
-            this.visibilityHandler = null;
-        }
         if (this.transitionTimeoutId) {
             clearTimeout(this.transitionTimeoutId);
             this.transitionTimeoutId = null;

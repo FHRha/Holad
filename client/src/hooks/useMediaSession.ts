@@ -60,6 +60,7 @@ export function useMediaSession() {
   const nextTrack = usePlayerStore(state => state.nextTrack);
   const prevTrack = usePlayerStore(state => state.prevTrack);
   const audioBackend = useSettingsStore(state => state.audioBackend);
+  const isNativeAudio = isTauri() && audioBackend !== 'web';
   const isActiveDevice = useIsActiveDevice();
   const isWindowVisible = useWindowVisibility();
   const metadataTrackIdRef = useRef<string | null>(null);
@@ -133,6 +134,7 @@ export function useMediaSession() {
   };
 
   const updatePositionState = (position: number, duration: number, playbackRate = 1) => {
+    if (isNativeAudio) return;
     if (!isFinite(duration) || duration <= 0) return;
     const safePosition = Math.max(0, Math.min(position, duration));
     const safeRate = isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
@@ -189,6 +191,8 @@ export function useMediaSession() {
   };
 
   useEffect(() => {
+    // Rust owns OS MediaSession metadata & actions natively in Rust mode.
+    if (isNativeAudio) return;
     let cancelled = false;
     if (currentTrack) {
       const { title, artist, album, coverUrl, artwork } = buildTrackMetadataPayload(currentTrack);
@@ -257,9 +261,11 @@ export function useMediaSession() {
     return () => {
       cancelled = true;
     };
-  }, [currentTrack, setIsPlaying, nextTrack, prevTrack, audioBackend, isActiveDevice]);
+  }, [currentTrack, setIsPlaying, nextTrack, prevTrack, audioBackend, isActiveDevice, isNativeAudio]);
 
   useEffect(() => {
+    // Rust owns OS MediaSession actions natively in Rust mode.
+    if (isNativeAudio) return;
     let isSubscribed = true;
 
     let lastActionTime = 0;
@@ -441,12 +447,14 @@ export function useMediaSession() {
       window.removeEventListener('holad:mediasession:nexttrack', onDirectNext);
       window.removeEventListener('holad:mediasession:previoustrack', onDirectPrev);
     };
-  }, [setIsPlaying, nextTrack, prevTrack]);
+  }, [setIsPlaying, nextTrack, prevTrack, isNativeAudio]);
 
 
 
 
   useEffect(() => {
+    // Rust owns OS MediaSession playback state natively in Rust mode.
+    if (isNativeAudio) return;
     // Only report 'playing' if this device is the active audio engine, or if it is currently visible
     // When minimized/in tray on a remote device, always report 'paused' so wallpapers and SMTC stay idle
     const shouldReportPlaying = isPlaying && (isActiveDevice || isWindowVisible);
@@ -496,10 +504,10 @@ export function useMediaSession() {
         updatePositionState(position, duration, playbackRate || 1);
       }
     }
-  }, [isPlaying, currentTrack, isActiveDevice, isWindowVisible, playbackRate]);
+  }, [isPlaying, currentTrack, isActiveDevice, isWindowVisible, playbackRate, isNativeAudio]);
 
   useEffect(() => {
-    if (!isTauriMobile()) return;
+    if (isNativeAudio || !isTauriMobile()) return;
 
     const unsubscribePlayer = usePlayerStore.subscribe((state, prevState) => {
       const nextTrackItem = state.queue[state.currentIndex];
@@ -527,9 +535,10 @@ export function useMediaSession() {
     return () => {
       unsubscribePlayer();
     };
-  }, []);
+  }, [isNativeAudio]);
 
   useEffect(() => {
+    if (isNativeAudio) return;
     let lastUpdate = 0;
     let lastPosition = -1;
 
@@ -570,5 +579,5 @@ export function useMediaSession() {
     return () => {
       unsubscribe();
     };
-  }, [currentTrack, isActiveDevice]);
+  }, [currentTrack, isActiveDevice, isNativeAudio]);
 }

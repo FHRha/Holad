@@ -74,23 +74,33 @@ impl AudioService {
                 let mut last_generation: u64 = 0;
                 let mut last_reported_time: f64 = -1.0;
                 let mut last_reported_buffered: f32 = -1.0;
+                let mut last_preloaded_url: Option<String> = None;
+                let mut last_gapless_url: Option<String> = None;
+                let mut last_crossfade_gen: Option<u64> = None;
 
                 loop {
                     std::thread::sleep(Duration::from_millis(200));
 
                     if let Some(audio_service) = app.try_state::<AudioService>() {
                         let transitioned = audio_service.player.tick_position(0.2);
-                        let state = audio_service.player.get_state();
+                        let mut state = audio_service.player.get_state();
 
                         if transitioned {
                             last_generation = state.generation;
                             last_status = state.status;
                             last_reported_time = state.current_time;
+                            last_preloaded_url = None;
+                            last_gapless_url = None;
+                            last_crossfade_gen = None;
+                            crate::connect_ws::handle_native_gapless_transition(&app, &state);
                             let _ = app.emit("track-transitioned", state.clone());
                             emit_state(&app, &state);
                         } else if state.generation != last_generation {
                             last_generation = state.generation;
                             last_status = state.status;
+                            last_preloaded_url = None;
+                            last_gapless_url = None;
+                            last_crossfade_gen = None;
                             if state.status == PlaybackStatus::Ended {
                                 emit_track_ended(&app, &state);
                             }
@@ -101,6 +111,91 @@ impl AudioService {
                             }
                             emit_state(&app, &state);
                             last_status = state.status;
+                        }
+
+                        // Native sleep timer check (time mode)
+                        if state.is_playing && crate::connect_ws::check_native_sleep_timer(&app) {
+                            state = audio_service.player.get_state();
+                            last_status = state.status;
+                            emit_state(&app, &state);
+                            continue;
+                        }
+
+                        // Ticker-driven preload, gapless queueing, and crossfade transitions
+                        if state.is_playing
+                            && !transitioned
+                            && state.duration > 0.0
+                            && crate::connect_ws::is_native_playback_controller(&app)
+                        {
+                            let remaining = (state.duration - state.current_time).max(0.0);
+                            let settings = crate::connect_ws::get_native_transition_settings(&app);
+                            if let Some((next_idx, next_item)) =
+                                crate::connect_ws::get_next_queue_item(&app)
+                            {
+                                if settings.preload_enabled
+                                    && settings.network_preload_allowed
+                                    && remaining <= settings.preload_lookahead_secs
+                                    && last_preloaded_url.as_deref()
+                                        != Some(next_item.stream_url.as_str())
+                                {
+                                    last_preloaded_url = Some(next_item.stream_url.clone());
+                                    let p = Arc::clone(&audio_service.player);
+                                    let url = next_item.stream_url.clone();
+                                    std::thread::Builder::new()
+                                        .name("holad-ticker-preload".to_string())
+                                        .spawn(move || {
+                                            if let Err(e) = p.preload(&url) {
+                                                log::debug!("[AudioTicker] Preload failed: {}", e);
+                                            }
+                                        })
+                                        .ok();
+                                }
+
+                                if settings.gapless_enabled
+                                    && !settings.crossfade_enabled
+                                    && !state.loop_enabled
+                                    && remaining <= settings.preload_lookahead_secs
+                                    && last_gapless_url.as_deref()
+                                        != Some(next_item.stream_url.as_str())
+                                {
+                                    last_gapless_url = Some(next_item.stream_url.clone());
+                                    let p = Arc::clone(&audio_service.player);
+                                    let url = next_item.stream_url.clone();
+                                    std::thread::Builder::new()
+                                        .name("holad-ticker-gapless".to_string())
+                                        .spawn(move || {
+                                            if let Err(e) = p.queue_gapless(&url) {
+                                                log::debug!(
+                                                    "[AudioTicker] queue_gapless failed: {}",
+                                                    e
+                                                );
+                                            }
+                                        })
+                                        .ok();
+                                }
+
+                                if settings.crossfade_enabled
+                                    && !settings.gapless_enabled
+                                    && !state.loop_enabled
+                                    && state.duration > 3.0
+                                    && state.current_time > 0.0
+                                    && last_crossfade_gen != Some(state.generation)
+                                {
+                                    let trigger_window =
+                                        settings.crossfade_duration_secs.min(state.duration * 0.35);
+                                    if remaining <= trigger_window {
+                                        last_crossfade_gen = Some(state.generation);
+                                        crate::connect_ws::trigger_native_crossfade_advance(
+                                            &app,
+                                            next_idx,
+                                            settings.crossfade_duration_secs,
+                                            settings.crossfade_curve,
+                                            settings.crossfade_tension_x,
+                                            settings.crossfade_tension_y,
+                                        );
+                                    }
+                                }
+                            }
                         }
 
                         // Emit timeupdate if playing and position advanced noticeably

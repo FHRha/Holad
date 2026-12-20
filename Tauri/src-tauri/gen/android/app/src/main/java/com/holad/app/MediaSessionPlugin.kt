@@ -498,6 +498,10 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
             MediaService.markPlaybackPaused()
         }
         Log.i(TAG, "Triggering emergency pause, reason: $reason")
+        try {
+            nativeOnMediaAction("pause", -1.0)
+        } catch (_: UnsatisfiedLinkError) {
+        }
         val data = JSObject().apply { put("reason", reason) }
         try {
             trigger("audioBecomingNoisy", data)
@@ -720,7 +724,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
     override fun onMediaAction(action: String, extras: Long?) {
         Log.i(TAG, "onMediaAction received: action=$action, extras=$extras")
         val handledNatively = when (action) {
-            "nexttrack", "previoustrack", "play", "pause", "seekto" -> {
+            "nexttrack", "previoustrack", "play", "pause", "stop", "duck", "unduck", "seekto" -> {
                 val seekSec = if (extras != null) extras / 1000.0 else -1.0
                 try {
                     nativeOnMediaAction(action, seekSec)

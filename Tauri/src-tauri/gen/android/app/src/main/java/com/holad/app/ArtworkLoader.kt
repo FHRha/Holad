@@ -1,7 +1,9 @@
 package com.holad.app
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import java.io.InputStream
@@ -15,9 +17,15 @@ object ArtworkLoader {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
+    private var appContext: Context? = null
+    @Volatile
     private var lastUrl: String? = null
     @Volatile
     private var cachedBitmap: Bitmap? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     fun loadBitmap(urlStr: String?, callback: (Bitmap?) -> Unit) {
         if (urlStr.isNullOrBlank()) {
@@ -39,7 +47,15 @@ object ArtworkLoader {
             var conn: HttpURLConnection? = null
             var inputStream: InputStream? = null
             try {
-                if (requestUrl.startsWith("file://") || requestUrl.startsWith("/")) {
+                if (requestUrl.startsWith("content://")) {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        inputStream = ctx.contentResolver.openInputStream(Uri.parse(requestUrl))
+                        if (inputStream != null) {
+                            bitmap = BitmapFactory.decodeStream(inputStream)
+                        }
+                    }
+                } else if (requestUrl.startsWith("file://") || requestUrl.startsWith("/")) {
                     val filePath = if (requestUrl.startsWith("file://")) requestUrl.removePrefix("file://") else requestUrl
                     bitmap = BitmapFactory.decodeFile(filePath)
                 } else if (requestUrl.startsWith("http://") || requestUrl.startsWith("https://")) {

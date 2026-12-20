@@ -779,7 +779,9 @@ pub fn run() {
         connect_ws::connect_ws_connect,
         connect_ws::connect_ws_send,
         connect_ws::connect_ws_disconnect,
-        connect_ws::audio_sync_native_queue
+        connect_ws::audio_sync_native_queue,
+        connect_ws::audio_set_transition_settings,
+        connect_ws::audio_set_sleep_timer
     ])
     .setup(|app| {
       connect_ws::set_app_handle(app.handle().clone());

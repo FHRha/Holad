@@ -730,7 +730,6 @@ export const useHoladStore = create<HoladState>((set, get) => {
           if (preserveActiveQueue) {
             // Active hydrated device is the source of truth for its own playing/paused queue
             usePlayerStore.setState({
-              isPlaying: nextIsPlaying,
               ...snapshotExtra,
             });
           } else if (protectActivePosition) {

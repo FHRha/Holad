@@ -49,6 +49,7 @@ export interface NativeQueueItemPayload {
   duration: number;
   streamUrl: string;
   coverUrl?: string;
+  isUnavailable?: boolean;
 }
 
 export interface NativeQueueChangedPayload {
@@ -62,6 +63,17 @@ export interface NativePlaybackStateChangedPayload {
   isPlaying?: boolean;
   positionSec?: number;
   trackId?: string;
+  error?: string;
+}
+
+function toLocalFileUri(filePath: string): string {
+  if (!filePath) return '';
+  if (/^(file|https?|blob|asset):/i.test(filePath)) return filePath;
+  const normalized = filePath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:\//.test(normalized)) {
+    return `file:///${normalized}`;
+  }
+  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
 }
 
 export function buildNativeQueueItems(
@@ -69,13 +81,19 @@ export function buildNativeQueueItems(
   currentTrackId?: string | null,
   resolvedCurrentSrc?: string
 ): NativeQueueItemPayload[] {
+  const downloads = useDownloadStore.getState().downloads || {};
   return (queue || [])
     .filter((t) => Boolean(t?.id))
     .map((track) => {
+      const downloadEntry = downloads[track.id];
+      const downloadedUri =
+        downloadEntry?.status === 'completed' && downloadEntry.path
+          ? toLocalFileUri(downloadEntry.path)
+          : '';
       const resolvedSrc =
         track.id === currentTrackId && resolvedCurrentSrc
           ? resolvedCurrentSrc
-          : (track.streamUrl || track.src || getStreamUrl(track.id));
+          : (downloadedUri || track.streamUrl || track.src || getStreamUrl(track.id));
       const coverUrl = track.coverArt
         ? (/^https?:\/\//i.test(track.coverArt) ? track.coverArt : getCoverArtUrl(track.coverArt, 300))
         : (track.id ? getCoverArtUrl(track.id, 300) : undefined);
@@ -86,6 +104,7 @@ export function buildNativeQueueItems(
         album: String(track.album || ''),
         duration: typeof track.duration === 'number' && isFinite(track.duration) ? track.duration : 0,
         streamUrl: resolvedSrc,
+        isUnavailable: Boolean(track.isUnavailable),
         ...(coverUrl ? { coverUrl } : {}),
       };
     });
@@ -152,6 +171,10 @@ export function applyNativePlaybackStateChanged(
   }
 ): void {
   if (!payload) return;
+
+  if (payload.error) {
+    console.warn('[useAudioEngine] Native playback error:', payload.error, payload.trackId ? `(track: ${payload.trackId})` : '');
+  }
 
   if (typeof payload.isPlaying === 'boolean') {
     refs.prevIsPlayingRef.current = payload.isPlaying;
@@ -312,10 +335,26 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
   const isShuffleForNativeSync = usePlayerStore(s => s.isShuffle);
   const jamRoomIdForNativeSync = usePlayerStore(s => s.roomId);
   const jamRoleForNativeSync = usePlayerStore(s => s.role);
-  const isJamFollower = Boolean(jamRoomIdForNativeSync && jamRoleForNativeSync !== 'host');
+  const playActionIdForNativeSync = usePlayerStore(s => s.playActionId);
+  const holadConnectionStatus = useHoladStore(s => s.connectionStatus);
+  const holadActiveDeviceId = useHoladStore(s => s.activeDeviceId);
+  const holadDeviceId = useHoladStore(s => s.deviceId);
+  const isExplicitlyPassive =
+    holadConnectionStatus === 'connected' &&
+    Boolean(holadActiveDeviceId) &&
+    holadActiveDeviceId !== holadDeviceId;
+  const isJamFollower = Boolean(
+    jamRoomIdForNativeSync &&
+    jamRoleForNativeSync !== 'host' &&
+    jamRoleForNativeSync !== 'cohost'
+  );
   const lastNativeQueueSigRef = useRef<string>('');
+  const nativeQueueRevisionRef = useRef<number>(0);
+  const lastSyncedPlayActionIdRef = useRef<number>(playActionIdForNativeSync);
+  const lastSyncedQueueIdsSigRef = useRef<string>('');
+  const lastSyncedCurrentIndexRef = useRef<number>(currentIndexForNativeSync);
 
-  // Sync lightweight queue to Rust for background auto-advance & remote next/prev
+  // Sync declarative queue state to Rust (single source of truth in Rust mode)
   useEffect(() => {
     if (!isTauri() || audioBackend === 'web') return;
 
@@ -325,32 +364,66 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       audioSrc || undefined
     );
     const normalizedRepeat = repeatMode === 'none' ? 'off' : repeatMode;
-    const sig = `${currentIndexForNativeSync}|${normalizedRepeat}|${isShuffleForNativeSync}|${isJamFollower}|${items.map((i) => `${i.id}:${i.streamUrl}`).join(',')}`;
-    if (sig === lastNativeQueueSigRef.current) return;
+    const queueIdsSig = items.map((i) => i.id).join(',');
+    const sig = `${currentIndexForNativeSync}|${normalizedRepeat}|${isShuffleForNativeSync}|${isJamFollower}|${isSpeakerDj}|${isExplicitlyPassive}|${items.map((i) => `${i.id}:${i.streamUrl}:${i.isUnavailable ? 1 : 0}`).join(',')}`;
+    const playActionChanged = playActionIdForNativeSync !== lastSyncedPlayActionIdRef.current;
+    if (sig === lastNativeQueueSigRef.current && !playActionChanged) return;
 
-    const timer = setTimeout(() => {
+    const isExplicitAction =
+      playActionChanged ||
+      queueIdsSig !== lastSyncedQueueIdsSigRef.current ||
+      currentIndexForNativeSync !== lastSyncedCurrentIndexRef.current;
+
+    const sendSync = () => {
       lastNativeQueueSigRef.current = sig;
+      lastSyncedPlayActionIdRef.current = playActionIdForNativeSync;
+      lastSyncedQueueIdsSigRef.current = queueIdsSig;
+      lastSyncedCurrentIndexRef.current = currentIndexForNativeSync;
+      const revision = ++nativeQueueRevisionRef.current;
       invoke('audio_sync_native_queue', {
         items,
         currentIndex: currentIndexForNativeSync,
         repeatMode: normalizedRepeat,
         isShuffle: isShuffleForNativeSync,
         isJamFollower,
+        isSpeakerDj,
+        revision,
+        force: isExplicitAction,
+        isExplicitlyPassive,
       }).catch((err) => {
         console.warn('[useAudioEngine] audio_sync_native_queue failed:', err);
       });
-    }, 100);
+    };
 
+    if (isExplicitAction) {
+      sendSync();
+      return;
+    }
+
+    const timer = setTimeout(sendSync, 100);
     return () => clearTimeout(timer);
-  }, [audioBackend, queueForNativeSync, currentIndexForNativeSync, repeatMode, isShuffleForNativeSync, isJamFollower, currentTrack?.id, audioSrc]);
+  }, [
+    audioBackend,
+    queueForNativeSync,
+    currentIndexForNativeSync,
+    repeatMode,
+    isShuffleForNativeSync,
+    isJamFollower,
+    isSpeakerDj,
+    isExplicitlyPassive,
+    playActionIdForNativeSync,
+    currentTrack?.id,
+    audioSrc,
+  ]);
 
-  // Listen for native-queue-changed and native-playback-state-changed when Rust updates playback in background or via remote command
+  // Listen for native-queue-changed, native-playback-state-changed, and native-sleep-timer-ended from Rust
   useEffect(() => {
     if (!isTauri() || audioBackend === 'web') return;
 
     let disposed = false;
     let unlistenQueueFn: UnlistenFn | null = null;
     let unlistenStateFn: UnlistenFn | null = null;
+    let unlistenSleepFn: UnlistenFn | null = null;
 
     listen<NativeQueueChangedPayload>('native-queue-changed', (event) => {
       if (disposed || !event.payload) return;
@@ -384,6 +457,19 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       }
     }).catch(() => {});
 
+    listen('native-sleep-timer-ended', () => {
+      if (disposed) return;
+      prevIsPlayingRef.current = false;
+      usePlayerStore.getState().setSleepTimer(null);
+      usePlayerStore.getState().setIsPlaying(false);
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenSleepFn = unlisten;
+      }
+    }).catch(() => {});
+
     return () => {
       disposed = true;
       if (unlistenQueueFn) {
@@ -391,6 +477,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       }
       if (unlistenStateFn) {
         unlistenStateFn();
+      }
+      if (unlistenSleepFn) {
+        unlistenSleepFn();
       }
     };
   }, [audioBackend]);
@@ -647,6 +736,42 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     effectiveSettings.compressorRelease,
   ]);
 
+  // Sync transition settings to Rust when settings or volumeMultiplier change in Rust mode
+  useEffect(() => {
+    if (!isTauri() || audioBackend === 'web') return;
+    let networkPreloadAllowed = settings.preloadMode !== 'disabled';
+    if (settings.preloadMode === 'wifi_only' && typeof navigator !== 'undefined' && (navigator as any).connection) {
+      const conn = (navigator as any).connection;
+      if (conn.type === 'cellular' || ['slow-2g', '2g', '3g', '4g'].includes(conn.effectiveType) || conn.saveData) {
+        networkPreloadAllowed = false;
+      }
+    }
+    invoke('audio_set_transition_settings', {
+      crossfadeEnabled: Boolean(effectiveSettings.isCrossfadeEnabled && !effectiveSettings.isGaplessEnabled),
+      crossfadeDurationSecs: effectiveSettings.crossfadeDuration || 0,
+      crossfadeCurve: effectiveSettings.crossfadeCurve || 'equalPower',
+      crossfadeTensionX: effectiveSettings.crossfadeTension?.x,
+      crossfadeTensionY: effectiveSettings.crossfadeTension?.y,
+      gaplessEnabled: Boolean(effectiveSettings.isGaplessEnabled),
+      preloadEnabled: Boolean(effectiveSettings.preloadNextTrack || effectiveSettings.isGaplessEnabled),
+      preloadLookaheadSecs: effectiveSettings.preloadLookaheadSeconds ?? 15,
+      networkPreloadAllowed,
+      volumeMultiplier: typeof volumeMultiplier === 'number' && isFinite(volumeMultiplier) ? Math.max(0, volumeMultiplier) : 1.0,
+    }).catch(() => {});
+  }, [
+    audioBackend,
+    effectiveSettings.isCrossfadeEnabled,
+    effectiveSettings.crossfadeDuration,
+    effectiveSettings.crossfadeCurve,
+    effectiveSettings.crossfadeTension?.x,
+    effectiveSettings.crossfadeTension?.y,
+    effectiveSettings.isGaplessEnabled,
+    effectiveSettings.preloadNextTrack,
+    effectiveSettings.preloadLookaheadSeconds,
+    settings.preloadMode,
+    volumeMultiplier,
+  ]);
+
   // Volume calculations and updates
   const getScaledVolume = useCallback(() => {
     const isMobile = isMobilePlatform();
@@ -753,7 +878,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           effectiveIsAvailable = true;
         } else {
           if (prevTrackIdRef.current !== currentTrack.id) {
-            if (isNativeAudio || !effectiveSettings.isCrossfadeEnabled || !usePlayerStore.getState().isPlaying) {
+            if (!isNativeAudio && (!effectiveSettings.isCrossfadeEnabled || !usePlayerStore.getState().isPlaying)) {
               engineRef.current.pause();
             }
           }
@@ -1169,8 +1294,23 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     }
   }, [currentTrack?.id, isPlaying]);
 
-  // Sleep timer
+  // Sleep timer: sync declaratively to Rust in native mode; execute in JS in web mode
   useEffect(() => {
+    const isNativeAudio = isTauri() && audioBackend !== 'web';
+    if (isNativeAudio) {
+      const mode: 'none' | 'time' | 'track_end' =
+        sleepTimer.type === 'time' && sleepTimer.endTime
+          ? 'time'
+          : sleepTimer.type === 'track_end'
+          ? 'track_end'
+          : 'none';
+      invoke('audio_set_sleep_timer', {
+        mode,
+        endTimeMs: mode === 'time' ? sleepTimer.endTime : null,
+      }).catch(() => {});
+      return;
+    }
+
     let interval: ReturnType<typeof setInterval>;
     if (sleepTimer.type === 'time' && sleepTimer.endTime && isPlaying) {
       interval = setInterval(() => {
@@ -1181,7 +1321,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
       }, 1000);
     }
     return () => clearInterval(interval);
-  }, [sleepTimer, isPlaying, setIsPlaying, setSleepTimer]);
+  }, [audioBackend, sleepTimer, isPlaying, setIsPlaying, setSleepTimer]);
 
   // Unlock audio context safely on first user gesture without premature playback
   useEffect(() => {
@@ -1339,6 +1479,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
   useEffect(() => {
     const handleOnline = () => {
+      if (isTauri() && useSettingsStore.getState().audioBackend !== 'web') return;
       if (needsOnlineRecoveryRef.current && usePlayerStore.getState().isPlaying && isActiveDeviceRef.current && currentTrackRef.current) {
         recoveryAttemptsRef.current = 0;
         attemptStreamRecovery('network-online');
@@ -1350,13 +1491,15 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     };
   }, [attemptStreamRecovery]);
 
-  // Save progress to Holad server (every 6s during playback)
+  // Save progress to Holad server (every 6s during playback in web mode; localStorage only in Rust mode)
   useEffect(() => {
     const interval = setInterval(() => {
       const isJamUrl = isJamPath();
       if (currentTrackRef.current && roleRef.current !== 'listener' && !isJamUrl && isPlayingRef.current) {
         flushPositionToLocalStorage();
-        flushPlaybackProgressToServer(false);
+        if (!isTauri() || useSettingsStore.getState().audioBackend === 'web') {
+          flushPlaybackProgressToServer(false);
+        }
       }
     }, 6000);
     return () => clearInterval(interval);
@@ -1423,33 +1566,35 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
           useHoladStore.getState().sendRemoteCommand('syncHistory', { track: currentTrack, playedAt: now });
         }
 
-        // Auto crossfade trigger
-        const pStore = usePlayerStore.getState();
-        const isJamSession = Boolean(pStore.roomId);
-        const canAdvanceTrack = !isJamSession || pStore.role === 'host' || pStore.role === 'cohost';
-        const isEngineOnCurrentTrack = engine.getActiveTrackId() === currentTrack.id;
-        const actualDur = validEngDur || validTrackDur || 0;
+        // Auto crossfade trigger (web mode only; Rust owns auto-crossfade in native mode)
+        if (!isTauri() || audioBackend === 'web') {
+          const pStore = usePlayerStore.getState();
+          const isJamSession = Boolean(pStore.roomId);
+          const canAdvanceTrack = !isJamSession || pStore.role === 'host' || pStore.role === 'cohost';
+          const isEngineOnCurrentTrack = engine.getActiveTrackId() === currentTrack.id;
+          const actualDur = validEngDur || validTrackDur || 0;
 
-        const effectiveCrossfade = actualDur <= 3
-          ? 0
-          : Math.min(effectiveSettings.crossfadeDuration, actualDur * 0.35);
+          const effectiveCrossfade = actualDur <= 3
+            ? 0
+            : Math.min(effectiveSettings.crossfadeDuration, actualDur * 0.35);
 
-        if (
-          canAdvanceTrack &&
-          isEngineOnCurrentTrack &&
-          effectiveSettings.isCrossfadeEnabled &&
-          effectiveCrossfade > 0 &&
-          actualDur > 0 &&
-          currentTrack.id !== crossfadeTriggeredRef.current &&
-          !engine.isTransitioning()
-        ) {
-          const remaining = actualDur - currentTime;
-          if (remaining >= 0 && remaining <= effectiveCrossfade && currentTime > 0) {
-            crossfadeTriggeredRef.current = currentTrack.id;
-            if (isJamSession) {
-              jamSocket.trackEnded(currentTrack.id, pStore.currentIndex, pStore.repeatMode);
-            } else {
-              nextTrack();
+          if (
+            canAdvanceTrack &&
+            isEngineOnCurrentTrack &&
+            effectiveSettings.isCrossfadeEnabled &&
+            effectiveCrossfade > 0 &&
+            actualDur > 0 &&
+            currentTrack.id !== crossfadeTriggeredRef.current &&
+            !engine.isTransitioning()
+          ) {
+            const remaining = actualDur - currentTime;
+            if (remaining >= 0 && remaining <= effectiveCrossfade && currentTime > 0) {
+              crossfadeTriggeredRef.current = currentTrack.id;
+              if (isJamSession) {
+                jamSocket.trackEnded(currentTrack.id, pStore.currentIndex, pStore.repeatMode);
+              } else {
+                nextTrack();
+              }
             }
           }
         }
@@ -1458,6 +1603,8 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
     const handleEnded = (emittedTrackId?: string) => {
       flushPositionToLocalStorage();
+      // In Rust mode, Rust owns track advancement, premature-EOF recovery, and sleep timer
+      if (isTauri() && audioBackend !== 'web') return;
       if (!currentTrack) return;
       if (emittedTrackId && emittedTrackId !== currentTrack.id) return;
       const pStore = usePlayerStore.getState();
@@ -1535,6 +1682,8 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
     const handleTrackTransitioned = (newTrackId?: string | null) => {
       flushPositionToLocalStorage();
+      // In Rust mode, Rust drives queue transitions via native-queue-changed
+      if (isTauri() && audioBackend !== 'web') return;
       const pStore = usePlayerStore.getState();
       if (!pStore.isPlaying) return;
       const isJamSession = Boolean(pStore.roomId);
@@ -1563,12 +1712,16 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
     };
 
     const handleError = (err: any) => {
+      // In Rust mode, Rust owns retry/recovery
+      if (isTauri() && audioBackend !== 'web') return;
       if (usePlayerStore.getState().isPlaying && isActiveDevice) {
         scheduleStreamRecovery('engine-error', err);
       }
     };
 
     const handleBuffering = (isBuffering: boolean) => {
+      // In Rust mode, Rust owns buffering watchdog recovery
+      if (isTauri() && audioBackend !== 'web') return;
       if (isBuffering && usePlayerStore.getState().isPlaying && isActiveDevice) {
         if (!bufferingWatchdogRef.current) {
           const bufferedAtStart = engine.getBufferedPercent?.(duration || currentTrack.duration) ?? 0;

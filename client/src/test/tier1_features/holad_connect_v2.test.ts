@@ -408,7 +408,7 @@ describe('Holad Connect v2 Client Architecture', () => {
       expect(updateStateCalls).toHaveLength(0);
     });
 
-    it('applies snapshot.isPlaying, isShuffle, repeatMode, and queueVersion on hydrated active device in holad_syncState', () => {
+    it('preserves local isPlaying while applying isShuffle, repeatMode, and queueVersion on hydrated active device in holad_syncState', () => {
       useHoladStore.getState().connect('room-active-sync');
       const syncHandler = socketEventHandlers['holad_syncState'];
       expect(syncHandler).toBeDefined();
@@ -443,7 +443,7 @@ describe('Holad Connect v2 Client Architecture', () => {
       });
 
       const playerState = usePlayerStore.getState();
-      expect(playerState.isPlaying).toBe(false);
+      expect(playerState.isPlaying).toBe(true);
       expect(playerState.isShuffle).toBe(true);
       expect(playerState.repeatMode).toBe('one');
       expect(playerState.queueVersion).toBe('v2');
@@ -1089,7 +1089,7 @@ describe('Holad Connect v2 Client Architecture', () => {
       });
       useAudioStore.setState({ duration: 240, progress: 50 }); // 120s
 
-      // Server sends stale snapshot on reconnect (same activeDeviceId, old queue/index/position)
+      // Server sends stale snapshot on reconnect (same activeDeviceId, old queue/index/position/isPlaying)
       syncHandler({
         roomId: 'room-preserve-active',
         activeDeviceId: myId,
@@ -1098,7 +1098,7 @@ describe('Holad Connect v2 Client Architecture', () => {
         queue: [{ id: 'local-a', title: 'Local A', artist: 'Artist', duration: 180 }],
         positionMs: 0,
         timestamp: Date.now(),
-        isPlaying: true,
+        isPlaying: false,
         playbackRate: 1,
         version: 10,
       });
@@ -1108,6 +1108,7 @@ describe('Holad Connect v2 Client Architecture', () => {
       expect(playerState.originalQueue.map((t) => t.id)).toEqual(['local-a', 'local-b']);
       expect(playerState.currentIndex).toBe(1);
       expect(playerState.initialPosition).toBe(75000);
+      expect(playerState.isPlaying).toBe(true);
       expect(useAudioStore.getState().progress).toBe(50);
     });
 

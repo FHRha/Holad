@@ -5,6 +5,7 @@ import { useHoladStore } from '../../store/holadStore';
 import { usePlayerStore } from '../../store/playerStore';
 import { useAudioStore } from '../../store/audioStore';
 import { useAuthStore } from '../../store/authStore';
+import { useDownloadStore } from '../../store/downloadStore';
 import {
   isNativeTransportAvailable,
   buildNativeWsUrl,
@@ -225,14 +226,54 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
           album: 'Test Album',
           duration: 180,
           streamUrl: 'https://cdn/t1.mp3',
+          isUnavailable: false,
           coverUrl: 'https://cdn/c1.jpg',
         },
         expect.objectContaining({
           id: 't2',
           title: 'Two',
           streamUrl: 'file:///offline/t2.flac',
+          isUnavailable: false,
         }),
       ]);
+    });
+
+    it('includes local download file:// URI and isUnavailable flag for all queue items', () => {
+      useDownloadStore.setState({
+        downloads: {
+          t1: {
+            id: 't1',
+            name: 'One',
+            type: 'track',
+            status: 'completed',
+            progress: 100,
+            path: '/storage/emulated/0/Music/one.flac',
+            timestamp: Date.now(),
+          },
+          t2: {
+            id: 't2',
+            name: 'Two',
+            type: 'track',
+            status: 'completed',
+            progress: 100,
+            path: 'C:\\Music\\two.mp3',
+            timestamp: Date.now(),
+          },
+        },
+      });
+
+      const t1 = { ...createMockTrack('t1', 'One', 180), isUnavailable: false };
+      const t2 = { ...createMockTrack('t2', 'Two', 200), isUnavailable: true };
+      const t3 = { ...createMockTrack('t3', 'Three', 220), streamUrl: 'https://cdn/t3.mp3' };
+
+      const items = buildNativeQueueItems([t1, t2, t3]);
+      expect(items[0].streamUrl).toBe('file:///storage/emulated/0/Music/one.flac');
+      expect(items[0].isUnavailable).toBe(false);
+      expect(items[1].streamUrl).toBe('file:///C:/Music/two.mp3');
+      expect(items[1].isUnavailable).toBe(true);
+      expect(items[2].streamUrl).toBe('https://cdn/t3.mp3');
+      expect(items[2].isUnavailable).toBe(false);
+      useDownloadStore.setState({ downloads: {} });
     });
 
     it('applies native-queue-changed without triggering duplicate audio_load', () => {
@@ -344,6 +385,60 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
           isJamFollower: false,
         }));
       });
+
+      mockInvoke.mockClear();
+      usePlayerStore.setState({ role: 'follower' });
+
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith('audio_sync_native_queue', expect.objectContaining({
+          isJamFollower: true,
+        }));
+      });
+
+      mockInvoke.mockClear();
+      usePlayerStore.setState({ role: 'cohost' });
+
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith('audio_sync_native_queue', expect.objectContaining({
+          isJamFollower: false,
+        }));
+      });
+    });
+
+    it('syncs sleep timer to Rust and clears UI state on native-sleep-timer-ended', async () => {
+      setTauriMode(true);
+      const t1 = createMockTrack('t1', 'Sleep Track', 180);
+      const endTime = Date.now() + 60000;
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        isPlaying: true,
+        sleepTimer: { type: 'time', endTime },
+      });
+
+      const audioRefs: [React.RefObject<HTMLAudioElement | null>, React.RefObject<HTMLAudioElement | null>] = [
+        { current: null },
+        { current: null },
+      ];
+
+      const { unmount } = renderHook(() => useAudioEngine(audioRefs, t1));
+
+      await vi.waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith('audio_set_sleep_timer', {
+          mode: 'time',
+          endTimeMs: endTime,
+        });
+        expect(tauriListeners['native-sleep-timer-ended']).toBeDefined();
+      });
+
+      act(() => {
+        tauriListeners['native-sleep-timer-ended']?.({ payload: {} });
+      });
+
+      expect(usePlayerStore.getState().sleepTimer).toEqual({ type: null, endTime: null });
+      expect(usePlayerStore.getState().isPlaying).toBe(false);
+
+      unmount();
     });
   });
 

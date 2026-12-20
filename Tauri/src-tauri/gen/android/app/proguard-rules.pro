@@ -19,3 +19,14 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep JNI entry points and native callbacks invoked by Rust
+-keep class com.holad.app.MediaService {
+    public static void updateFromNative(java.lang.String, java.lang.String, java.lang.String, java.lang.String, double, boolean, double, float, boolean);
+}
+-keepclassmembers class com.holad.app.MediaSessionPlugin {
+    native boolean nativeOnMediaAction(java.lang.String, double);
+}
+-keepclassmembers class com.holad.app.MainActivity {
+    public static native void initNdkContext(android.content.Context);
+}

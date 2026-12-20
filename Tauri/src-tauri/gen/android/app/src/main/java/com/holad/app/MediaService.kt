@@ -105,6 +105,27 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             instance?.handleForegroundStateChange(inForeground)
         }
 
+        @Volatile
+        private var hasPendingNativeUpdate: Boolean = false
+        @Volatile
+        private var pendingNativeTitle: String = ""
+        @Volatile
+        private var pendingNativeArtist: String = ""
+        @Volatile
+        private var pendingNativeAlbum: String = ""
+        @Volatile
+        private var pendingNativeCoverUrl: String? = null
+        @Volatile
+        private var pendingNativeDurationMs: Long = 0L
+        @Volatile
+        private var pendingNativeIsPlaying: Boolean = false
+        @Volatile
+        private var pendingNativePositionMs: Long = 0L
+        @Volatile
+        private var pendingNativePlaybackRate: Float = 1.0f
+        @Volatile
+        private var pendingNativeIsStreaming: Boolean = true
+
         @JvmStatic
         fun updateFromNative(
             title: String,
@@ -113,23 +134,39 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             coverUrl: String?,
             durationSec: Double,
             isPlaying: Boolean,
-            positionSec: Double
+            positionSec: Double,
+            playbackRate: Float,
+            isStreaming: Boolean
         ) {
+            val durationMs = if (durationSec.isFinite() && durationSec > 0.0) {
+                (durationSec * 1000.0).toLong()
+            } else {
+                0L
+            }
+            val positionMs = if (positionSec.isFinite() && positionSec > 0.0) {
+                (positionSec * 1000.0).toLong()
+            } else {
+                0L
+            }
+            val normalizedCover = if (coverUrl.isNullOrEmpty()) null else coverUrl
+            val normalizedRate = if (playbackRate.isFinite() && playbackRate > 0f) playbackRate else 1.0f
+
+            pendingNativeTitle = title
+            pendingNativeArtist = artist
+            pendingNativeAlbum = album
+            pendingNativeCoverUrl = normalizedCover
+            pendingNativeDurationMs = durationMs
+            pendingNativeIsPlaying = isPlaying
+            pendingNativePositionMs = positionMs
+            pendingNativePlaybackRate = normalizedRate
+            pendingNativeIsStreaming = isStreaming
+            hasPendingNativeUpdate = true
+
             val svc = instance ?: return
             svc.mainHandler.post {
-                val durationMs = if (durationSec.isFinite() && durationSec > 0.0) {
-                    (durationSec * 1000.0).toLong()
-                } else {
-                    0L
-                }
-                val positionMs = if (positionSec.isFinite() && positionSec > 0.0) {
-                    (positionSec * 1000.0).toLong()
-                } else {
-                    0L
-                }
-                val normalizedCover = if (coverUrl.isNullOrEmpty()) null else coverUrl
+                hasPendingNativeUpdate = false
                 svc.updateMetadata(title, artist, album, durationMs, normalizedCover)
-                svc.updatePlaybackState(isPlaying, positionMs, 1.0f, true, true)
+                svc.updatePlaybackState(isPlaying, positionMs, normalizedRate, isStreaming, true)
             }
         }
     }
@@ -219,9 +256,28 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             setReferenceCounted(false)
         }
 
+        ArtworkLoader.init(this)
         createNotificationChannel()
         initMediaSession()
         registerNoisyReceiver()
+
+        if (hasPendingNativeUpdate) {
+            hasPendingNativeUpdate = false
+            updateMetadata(
+                pendingNativeTitle,
+                pendingNativeArtist,
+                pendingNativeAlbum,
+                pendingNativeDurationMs,
+                pendingNativeCoverUrl
+            )
+            updatePlaybackState(
+                pendingNativeIsPlaying,
+                pendingNativePositionMs,
+                pendingNativePlaybackRate,
+                pendingNativeIsStreaming,
+                true
+            )
+        }
     }
 
     override fun onDestroy() {
