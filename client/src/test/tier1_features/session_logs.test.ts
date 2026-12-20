@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   getSessionLogs,
+  getSessionLogLevel,
+  setSessionLogLevel,
+  getSessionLogFilePath,
   clearSessionLogs,
   appendSessionLog,
   formatSessionLogsText,
@@ -44,6 +47,7 @@ describe('sessionLogService & hard transport split', () => {
     vi.clearAllMocks();
     setTauriMode(false);
     await clearSessionLogs();
+    await setSessionLogLevel('info');
   });
 
   afterEach(() => {
@@ -62,21 +66,66 @@ describe('sessionLogService & hard transport split', () => {
     );
   });
 
-  it('caps the web in-memory ring buffer at 500 entries and clears cleanly', async () => {
+  it('caps the web in-memory ring buffer at 1000 entries and clears cleanly', async () => {
     setTauriMode(false);
 
-    for (let i = 0; i < 520; i++) {
+    for (let i = 0; i < 1020; i++) {
       appendSessionLog('info', 'test', `msg-${i}`);
     }
 
     const entries = await getSessionLogs();
-    expect(entries).toHaveLength(500);
+    expect(entries).toHaveLength(1000);
     expect(entries[0].message).toBe('msg-20');
-    expect(entries[499].message).toBe('msg-519');
+    expect(entries[999].message).toBe('msg-1019');
     expect(mockInvoke).not.toHaveBeenCalled();
 
     await clearSessionLogs();
     expect(await getSessionLogs()).toHaveLength(0);
+  });
+
+  it('filters web logs by minLevel and supports verbosity toggle', async () => {
+    setTauriMode(false);
+    expect(await getSessionLogLevel()).toBe('info');
+
+    // DEBUG entries are ignored while recording level is 'info'
+    appendSessionLog('debug', 'ws', 'trace-ignored');
+    appendSessionLog('info', 'ws', 'connected');
+    appendSessionLog('warn', 'ws', 'slow');
+    appendSessionLog('error', 'ws', 'failed');
+
+    expect((await getSessionLogs()).map((e) => e.message)).toEqual([
+      'connected',
+      'slow',
+      'failed',
+    ]);
+
+    expect(await setSessionLogLevel('debug')).toBe('debug');
+    expect(await getSessionLogLevel()).toBe('debug');
+
+    appendSessionLog('debug', 'ws', 'trace-kept');
+    expect((await getSessionLogs('debug')).map((e) => e.message)).toEqual([
+      'connected',
+      'slow',
+      'failed',
+      'trace-kept',
+    ]);
+    expect((await getSessionLogs('info')).map((e) => e.message)).toEqual([
+      'connected',
+      'slow',
+      'failed',
+    ]);
+    expect((await getSessionLogs('warn')).map((e) => e.message)).toEqual([
+      'slow',
+      'failed',
+    ]);
+    expect((await getSessionLogs('error')).map((e) => e.message)).toEqual([
+      'failed',
+    ]);
+  });
+
+  it('returns null for session log file path in web mode', async () => {
+    setTauriMode(false);
+    expect(await getSessionLogFilePath()).toBeNull();
   });
 
   it('delegates to Tauri commands when isTauri() is true', async () => {
@@ -85,11 +134,23 @@ describe('sessionLogService & hard transport split', () => {
       { tsMs: 1000, level: 'WARN', scope: 'ws', message: 'Reconnecting' },
     ]);
 
-    const entries = await getSessionLogs();
-    expect(mockInvoke).toHaveBeenCalledWith('app_get_session_logs');
+    const entries = await getSessionLogs('warn');
+    expect(mockInvoke).toHaveBeenCalledWith('app_get_session_logs', { minLevel: 'warn' });
     expect(entries).toEqual([
       { tsMs: 1000, level: 'WARN', scope: 'ws', message: 'Reconnecting' },
     ]);
+
+    mockInvoke.mockResolvedValueOnce('debug');
+    expect(await getSessionLogLevel()).toBe('debug');
+    expect(mockInvoke).toHaveBeenCalledWith('app_get_session_log_level');
+
+    mockInvoke.mockResolvedValueOnce('debug');
+    expect(await setSessionLogLevel('debug')).toBe('debug');
+    expect(mockInvoke).toHaveBeenCalledWith('app_set_session_log_level', { level: 'debug' });
+
+    mockInvoke.mockResolvedValueOnce('/data/user/0/com.holad.app/logs/session.log');
+    expect(await getSessionLogFilePath()).toBe('/data/user/0/com.holad.app/logs/session.log');
+    expect(mockInvoke).toHaveBeenCalledWith('app_get_session_log_file_path');
 
     appendSessionLog('warn', 'ui', 'Slow frame');
     expect(mockInvoke).toHaveBeenCalledWith('app_append_session_log', {

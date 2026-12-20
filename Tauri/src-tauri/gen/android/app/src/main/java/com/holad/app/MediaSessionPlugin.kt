@@ -18,11 +18,14 @@ import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -911,5 +914,57 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
     fun moveToBackground(invoke: Invoke) {
         activity.moveTaskToBack(true)
         invoke.resolve()
+    }
+
+    @Command
+    fun isIgnoringBatteryOptimizations(invoke: Invoke) {
+        val ret = JSObject()
+        val ignoring = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(activity.packageName) ?: false
+            } else {
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "isIgnoringBatteryOptimizations failed", e)
+            logToNative("warn", "Battery", "isIgnoringBatteryOptimizations failed: ${e.message}")
+            false
+        }
+        logToNative("debug", "Battery", "isIgnoringBatteryOptimizations=$ignoring")
+        ret.put("ignoring", ignoring)
+        invoke.resolve(ret)
+    }
+
+    @Command
+    fun requestIgnoreBatteryOptimizations(invoke: Invoke) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            logToNative("info", "Battery", "requestIgnoreBatteryOptimizations skipped (API < 23)")
+            invoke.resolve()
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${activity.packageName}")
+                }
+                activity.startActivity(directIntent)
+                logToNative("info", "Battery", "Opened ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+                invoke.resolve()
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct battery optimization dialog failed, falling back to settings", e)
+                logToNative("warn", "Battery", "Direct intent failed (${e.message}), trying fallback")
+                try {
+                    val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    activity.startActivity(fallbackIntent)
+                    logToNative("info", "Battery", "Opened ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS fallback")
+                    invoke.resolve()
+                } catch (e2: Exception) {
+                    Log.e(TAG, "Fallback battery optimization settings failed", e2)
+                    logToNative("error", "Battery", "Fallback intent failed: ${e2.message}")
+                    invoke.reject(e2.message ?: "Failed to open battery optimization settings")
+                }
+            }
+        }
     }
 }

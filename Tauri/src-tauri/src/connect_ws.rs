@@ -2135,10 +2135,24 @@ fn update_active_device_from_data(
     is_active_device: &AtomicBool,
 ) {
     if let Some(val) = data.get("activeDeviceId") {
-        if val.is_null() {
-            is_active_device.store(false, Ordering::SeqCst);
-        } else if let Some(s) = val.as_str() {
-            is_active_device.store(s == device_id, Ordering::SeqCst);
+        let next_active = if val.is_null() {
+            Some(false)
+        } else {
+            val.as_str().map(|s| s == device_id)
+        };
+        if let Some(active) = next_active {
+            let prev = is_active_device.swap(active, Ordering::SeqCst);
+            if prev != active {
+                crate::session_log::debug(
+                    "ConnectWS",
+                    format!(
+                        "activeDeviceId changed: {} -> {} (raw={})",
+                        prev,
+                        active,
+                        val.as_str().unwrap_or("null")
+                    ),
+                );
+            }
         }
     }
 }
@@ -2154,6 +2168,8 @@ fn handle_incoming_text(
     let Ok(envelope) = serde_json::from_str::<WsEnvelope>(text) else {
         return true;
     };
+
+    crate::session_log::debug("ConnectWS", format!("rx event={}", envelope.event));
 
     match envelope.event.as_str() {
         "holad_devices" => {
@@ -2587,16 +2603,49 @@ pub fn apply_native_queue_sync(
 
     if let Some(rev) = revision {
         if !is_force && rev < guard.last_client_revision {
+            crate::session_log::debug(
+                "ConnectWS",
+                format!(
+                    "audio_sync_native_queue ignored rev={} < last={}",
+                    rev, guard.last_client_revision
+                ),
+            );
             return false;
         }
         if !is_force && rev == guard.last_client_revision && guard.native_advanced_since_rev {
             preserve_index = true;
+            crate::session_log::debug(
+                "ConnectWS",
+                format!(
+                    "audio_sync_native_queue accepted (preserve_index) rev={} len={}",
+                    rev,
+                    items.len()
+                ),
+            );
         } else {
             guard.last_client_revision = rev.max(guard.last_client_revision);
             guard.native_advanced_since_rev = false;
+            crate::session_log::debug(
+                "ConnectWS",
+                format!(
+                    "audio_sync_native_queue accepted rev={} force={} idx={} len={}",
+                    rev,
+                    is_force,
+                    current_index,
+                    items.len()
+                ),
+            );
         }
     } else if is_force {
         guard.native_advanced_since_rev = false;
+        crate::session_log::debug(
+            "ConnectWS",
+            format!(
+                "audio_sync_native_queue accepted (force, no rev) idx={} len={}",
+                current_index,
+                items.len()
+            ),
+        );
     }
 
     let items_len = items.len() as i64;

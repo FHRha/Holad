@@ -30,7 +30,10 @@
           "connect_ws_disconnect",
           "app_get_session_logs",
           "app_clear_session_logs",
-          "app_append_session_log"
+          "app_append_session_log",
+          "app_set_session_log_level",
+          "app_get_session_log_level",
+          "app_get_session_log_file_path"
         ],
         "deny": []
       }

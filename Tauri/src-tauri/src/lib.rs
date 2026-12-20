@@ -785,9 +785,15 @@ pub fn run() {
         connect_ws::audio_set_sleep_timer,
         session_log::app_get_session_logs,
         session_log::app_clear_session_logs,
-        session_log::app_append_session_log
+        session_log::app_append_session_log,
+        session_log::app_set_session_log_level,
+        session_log::app_get_session_log_level,
+        session_log::app_get_session_log_file_path
     ])
     .setup(|app| {
+      if let Ok(log_dir) = app.path().app_cache_dir().or_else(|_| app.path().app_data_dir()) {
+          session_log::init_log_file(log_dir.join("session.log"));
+      }
       connect_ws::set_app_handle(app.handle().clone());
       discord_rpc::init();
       {

@@ -11,7 +11,9 @@
           "mediaSession:stop",
           "mediaSession:registerMediaListener",
           "mediaSession:getOutputDevice",
-          "mediaSession:moveToBackground"
+          "mediaSession:moveToBackground",
+          "mediaSession:isIgnoringBatteryOptimizations",
+          "mediaSession:requestIgnoreBatteryOptimizations"
         ],
         "deny": []
       }

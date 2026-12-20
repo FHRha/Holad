@@ -1,16 +1,42 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { X, RefreshCw, Copy, Check, Trash2, ScrollText } from 'lucide-react';
+import { X, RefreshCw, Copy, Check, Trash2, ScrollText, Download } from 'lucide-react';
 import {
   getSessionLogs,
+  getSessionLogLevel,
+  setSessionLogLevel,
+  getSessionLogFilePath,
   clearSessionLogs,
   formatSessionLogsText,
   type SessionLogEntry,
+  type SessionLogLevel,
 } from '../../services/sessionLogService';
 
 export interface SessionLogsModalProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+const FILTER_OPTIONS: { level: SessionLogLevel; label: string }[] = [
+  { level: 'debug', label: 'ALL' },
+  { level: 'info', label: 'INFO' },
+  { level: 'warn', label: 'WARN' },
+  { level: 'error', label: 'ERROR' },
+];
+
+const LEVEL_RANK: Record<SessionLogLevel, number> = {
+  debug: 0,
+  info: 1,
+  warn: 2,
+  error: 3,
+};
+
+function getEntryRank(level: string): number {
+  const lower = (level || 'info').toLowerCase();
+  if (lower === 'debug') return LEVEL_RANK.debug;
+  if (lower === 'warn' || lower === 'warning') return LEVEL_RANK.warn;
+  if (lower === 'error') return LEVEL_RANK.error;
+  return LEVEL_RANK.info;
 }
 
 function formatEntryTime(tsMs: number): string {
@@ -29,6 +55,9 @@ function getLevelBadgeClass(level: string): string {
   }
   if (normalized === 'WARN' || normalized === 'WARNING') {
     return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+  }
+  if (normalized === 'DEBUG') {
+    return 'bg-foreground/10 text-secondary border-border';
   }
   return 'bg-primary/10 text-primary border-primary/20';
 }
@@ -62,6 +91,10 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
 
 export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalProps) {
   const [entries, setEntries] = useState<SessionLogEntry[]>([]);
+  const [filterLevel, setFilterLevel] = useState<SessionLogLevel>('debug');
+  const [recordLevel, setRecordLevel] = useState<SessionLogLevel>('info');
+  const [updatingLevel, setUpdatingLevel] = useState(false);
+  const [logFilePath, setLogFilePath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -86,6 +119,8 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
       return;
     }
     void loadLogs();
+    void getSessionLogLevel().then((lvl) => setRecordLevel(lvl));
+    void getSessionLogFilePath().then((p) => setLogFilePath(p));
   }, [isOpen, loadLogs]);
 
   useEffect(() => {
@@ -96,8 +131,26 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
     };
   }, []);
 
+  const filteredEntries = useMemo(() => {
+    const minRank = LEVEL_RANK[filterLevel];
+    if (minRank === 0) return entries;
+    return entries.filter((entry) => getEntryRank(entry.level) >= minRank);
+  }, [entries, filterLevel]);
+
+  const handleToggleRecordLevel = async () => {
+    if (updatingLevel) return;
+    const nextLevel: SessionLogLevel = recordLevel === 'debug' ? 'info' : 'debug';
+    setUpdatingLevel(true);
+    try {
+      const applied = await setSessionLogLevel(nextLevel);
+      setRecordLevel(applied);
+    } finally {
+      setUpdatingLevel(false);
+    }
+  };
+
   const handleCopy = async () => {
-    const text = formatSessionLogsText(entries);
+    const text = formatSessionLogsText(filteredEntries);
     if (!text) return;
     const ok = await copyTextWithFallback(text);
     if (!ok) return;
@@ -111,6 +164,20 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
     }, 2000);
   };
 
+  const handleDownload = () => {
+    const text = formatSessionLogsText(filteredEntries);
+    if (!text) return;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'holad-session.log';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const handleClear = async () => {
     await clearSessionLogs();
     setEntries([]);
@@ -118,6 +185,8 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
   };
 
   if (!isOpen) return null;
+
+  const isDebugRecording = recordLevel === 'debug';
 
   const modal = (
     <div
@@ -140,7 +209,11 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
                 Логи приложения
               </h2>
               <p className="text-[11px] text-secondary truncate">
-                {entries.length > 0 ? `Записей: ${entries.length}` : 'Текущая сессия'}
+                {entries.length > 0
+                  ? filteredEntries.length === entries.length
+                    ? `Записей: ${entries.length}`
+                    : `Показано: ${filteredEntries.length} из ${entries.length}`
+                  : 'Текущая сессия'}
               </p>
             </div>
           </div>
@@ -155,25 +228,75 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
           </button>
         </div>
 
+        {/* Filter & Verbosity Controls */}
+        <div className="px-3 py-2 sm:px-5 sm:py-2.5 border-b border-border/70 bg-foreground/[0.02] flex flex-col gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 flex-wrap" role="group" aria-label="Фильтр уровней">
+              {FILTER_OPTIONS.map((opt) => {
+                const active = filterLevel === opt.level;
+                return (
+                  <button
+                    key={opt.level}
+                    type="button"
+                    onClick={() => setFilterLevel(opt.level)}
+                    className={`px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide border transition-colors ${
+                      active
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-foreground/[0.03] text-secondary border-border/70 hover:text-foreground hover:bg-foreground/[0.07]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleRecordLevel()}
+              disabled={updatingLevel}
+              title="Переключить уровень записи логов"
+              className={`px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold border transition-colors disabled:opacity-50 ${
+                isDebugRecording
+                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30 hover:bg-amber-500/20'
+                  : 'bg-foreground/[0.04] text-secondary border-border hover:text-foreground hover:bg-foreground/[0.08]'
+              }`}
+            >
+              {isDebugRecording ? 'Запись: DEBUG (всё)' : 'Запись: INFO'}
+            </button>
+          </div>
+
+          {logFilePath && (
+            <p
+              className="text-[10px] text-secondary/80 font-mono truncate"
+              title={`${logFilePath} (перезаписывается при запуске, макс. 512 КБ)`}
+            >
+              Файл: {logFilePath} · макс. 512 КБ, перезаписывается при запуске
+            </p>
+          )}
+        </div>
+
         {/* Log List */}
         <div className="flex-1 min-h-[200px] overflow-y-auto p-3 sm:p-4 font-mono text-[11px] sm:text-xs">
           {loading && entries.length === 0 ? (
             <div className="h-full min-h-[160px] flex items-center justify-center text-secondary">
               Загрузка…
             </div>
-          ) : entries.length === 0 ? (
+          ) : filteredEntries.length === 0 ? (
             <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center gap-2 px-4 text-secondary">
               <ScrollText size={28} className="opacity-40" />
               <p className="text-xs sm:text-sm font-medium text-foreground">
-                Логов пока нет
+                {entries.length === 0 ? 'Логов пока нет' : 'Нет записей для выбранного фильтра'}
               </p>
               <p className="text-[11px] sm:text-xs text-secondary max-w-sm leading-relaxed">
-                Логи хранятся только в рамках текущей сессии: они сохраняются при сворачивании и очищаются при закрытии приложения.
+                {entries.length === 0
+                  ? 'Логи хранятся только в рамках текущей сессии: они сохраняются при сворачивании и очищаются при закрытии приложения.'
+                  : 'Попробуйте выбрать более подробный уровень фильтра (ALL или INFO).'}
               </p>
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
-              {entries.map((entry, idx) => {
+              {filteredEntries.map((entry, idx) => {
                 const level = (entry.level || 'INFO').toUpperCase();
                 return (
                   <div
@@ -219,11 +342,21 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
             <button
               type="button"
               onClick={() => void handleCopy()}
-              disabled={entries.length === 0}
+              disabled={filteredEntries.length === 0}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-primary/10 hover:bg-primary/20 border border-primary/20 text-primary text-xs font-semibold transition-colors disabled:opacity-40"
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
               <span>{copied ? 'Скопировано!' : 'Копировать'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={filteredEntries.length === 0}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-foreground/[0.05] hover:bg-foreground/[0.1] border border-border text-foreground text-xs font-semibold transition-colors disabled:opacity-40"
+            >
+              <Download size={14} />
+              <span>Скачать .log</span>
             </button>
 
             <button

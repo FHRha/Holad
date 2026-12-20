@@ -1110,8 +1110,11 @@ impl AudioPlayer {
             meta.pause_requested = false;
             player.play();
             meta.status = PlaybackStatus::Playing;
+            let gen = meta.generation;
+            let pos = meta.position_secs;
             drop(meta);
             drop(player_guard);
+            crate::session_log::debug("Audio", format!("play gen={} pos={:.1}s", gen, pos));
             Ok(self.get_state())
         } else {
             Err("No audio loaded".to_string())
@@ -1146,8 +1149,17 @@ impl AudioPlayer {
             meta.pause_requested = true;
             meta.status = PlaybackStatus::Paused;
             meta.is_crossfading = false;
+            let gen = meta.generation;
+            let pos = meta.position_secs;
             drop(meta);
             drop(player_guard);
+            crate::session_log::debug(
+                "Audio",
+                format!(
+                    "pause gen={} pos={:.1}s cancelled_cf={}",
+                    gen, pos, cancelled_crossfade
+                ),
+            );
             Ok(self.get_state())
         } else if meta.status == PlaybackStatus::Loading
             || meta.is_crossfading
@@ -1156,8 +1168,17 @@ impl AudioPlayer {
             meta.pause_requested = true;
             meta.status = PlaybackStatus::Paused;
             meta.is_crossfading = false;
+            let gen = meta.generation;
+            let pos = meta.position_secs;
             drop(meta);
             drop(player_guard);
+            crate::session_log::debug(
+                "Audio",
+                format!(
+                    "pause gen={} pos={:.1}s cancelled_cf={}",
+                    gen, pos, cancelled_crossfade
+                ),
+            );
             Ok(self.get_state())
         } else {
             Err("No audio loaded".to_string())

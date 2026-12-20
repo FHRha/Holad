@@ -1,12 +1,22 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DownloadCloud, Monitor, LogOut, User, Server, ScrollText } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  DownloadCloud,
+  Monitor,
+  LogOut,
+  User,
+  Server,
+  ScrollText,
+  AlertTriangle,
+  CheckCircle2,
+} from 'lucide-react';
 import { useSettingsStore } from '../../../store/settingsStore';
 import { useAuthStore } from '../../../store/authStore';
 import { UpdateService } from '../../../services/UpdateService';
 import { openExternalLink } from '../../../utils/linkHelper';
 import { clearAppCache } from '../../../utils/storage';
-import { isTauriDesktop } from '../../../utils/platform';
+import { isTauriDesktop, isTauriMobile } from '../../../utils/platform';
 import SettingSection from '../SettingSection';
 import { SettingToggle } from '../controls';
 import SessionLogsModal from '../../modals/SessionLogsModal';
@@ -29,6 +39,7 @@ export default function PlatformSettingsSection({
   const { user, url, setAuthenticated, setCredentials, logout } = useAuthStore();
   const [appVersion, setAppVersion] = useState<string>('');
   const [logsOpen, setLogsOpen] = useState(false);
+  const [ignoringBattery, setIgnoringBattery] = useState<boolean | null>(null);
 
   const isMobileMode = variant === 'mobile' || (variant === 'auto' && isMobile);
 
@@ -43,6 +54,46 @@ export default function PlatformSettingsSection({
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isMobileMode || !isTauriMobile()) {
+      return;
+    }
+
+    let mounted = true;
+    const checkBatteryOptimization = async () => {
+      try {
+        const res = await invoke<{ ignoring: boolean }>(
+          'plugin:mediaSession|isIgnoringBatteryOptimizations'
+        );
+        if (mounted && typeof res?.ignoring === 'boolean') {
+          setIgnoringBattery(res.ignoring);
+        }
+      } catch {
+        // Older native builds may not implement this command
+      }
+    };
+
+    void checkBatteryOptimization();
+
+    const handleFocus = () => {
+      void checkBatteryOptimization();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkBatteryOptimization();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      mounted = false;
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isMobileMode]);
 
   useEffect(() => {
     if (isTauriDesktop() && !isMobileMode) {
@@ -60,6 +111,10 @@ export default function PlatformSettingsSection({
         .catch(() => {});
     }
   }, [isMobileMode, settings]);
+
+  const handleRequestIgnoreBattery = () => {
+    invoke('plugin:mediaSession|requestIgnoreBatteryOptimizations').catch(() => {});
+  };
 
   const handleLogout = () => {
     logout();
@@ -98,6 +153,37 @@ export default function PlatformSettingsSection({
               <LogOut size={16} />
               <span>{t('views.logout', 'Выйти из аккаунта')}</span>
             </button>
+          </div>
+        )}
+
+        {/* Android Battery Optimization Status */}
+        {isTauriMobile() && ignoringBattery === false && (
+          <div className="bg-amber-500/10 p-3.5 rounded-2xl border border-amber-500/30 flex flex-col gap-2.5 shadow-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-sm font-bold text-foreground">
+                  Фоновая работа ограничена
+                </span>
+                <p className="text-xs text-secondary leading-relaxed">
+                  Отключите ограничения батареи для Holad, чтобы Android/Samsung не обрывал Holad Connect и музыку при погашенном экране.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleRequestIgnoreBattery}
+              className="w-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold py-2.5 px-4 rounded-xl border border-amber-500/30 transition-colors text-xs"
+            >
+              Разрешить работу в фоне
+            </button>
+          </div>
+        )}
+
+        {isTauriMobile() && ignoringBattery === true && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
+            <CheckCircle2 size={14} className="shrink-0" />
+            <span>Работа в фоне без ограничений</span>
           </div>
         )}
 
