@@ -394,7 +394,9 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
                     Log.i("MediaService", "MediaSessionCompat.Callback.onPlay")
-                    if (isBluetoothConnecting()) {
+                    val blocked = isBluetoothConnecting()
+                    MediaSessionPlugin.logToNative("info", "MediaService", "Callback.onPlay blocked=$blocked wasPlayingBeforeHpPause=$wasPlayingBeforeHeadphonesPause isHp=$isHeadphonesActive")
+                    if (blocked) {
                         Log.i("MediaService", "Blocked spurious onPlay() during Bluetooth cold connection grace period")
                         return
                     }
@@ -403,6 +405,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
                 override fun onPause() {
                     Log.i("MediaService", "MediaSessionCompat.Callback.onPause")
+                    MediaSessionPlugin.logToNative("info", "MediaService", "Callback.onPause isPlayingState=$isPlayingState")
                     handlePause()
                 }
 
@@ -709,6 +712,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     fun handleForegroundStateChange(inForeground: Boolean) {
+        MediaSessionPlugin.logToNative("info", "MediaService", "foreground=$inForeground isPlaying=$isPlayingState isFgs=$isForegroundService")
         if (inForeground) {
             Log.i("MediaService", "handleForegroundStateChange(true): app is in foreground, removing notification from shade")
             if (isForegroundService) {
@@ -1069,8 +1073,10 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             isForegroundService = true
             syncPlaybackActiveFlag()
             Log.i("MediaService", "startForegroundInternal succeeded! (isForegroundService=true)")
+            MediaSessionPlugin.logToNative("info", "MediaService", "startForeground ok title='$currentTitle' playing=$isPlayingState")
         } catch (e: Exception) {
             Log.e("MediaService", "startForeground failed, falling back to notify()", e)
+            MediaSessionPlugin.logToNative("error", "MediaService", "startForeground FAILED: ${e.javaClass.simpleName}: ${e.message}")
             notificationManager?.notify(NOTIFICATION_ID, notification)
         }
     }

@@ -178,22 +178,24 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
                 return (
                   <div
                     key={`${entry.tsMs}-${idx}`}
-                    className="flex flex-wrap sm:flex-nowrap items-baseline gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-lg bg-foreground/[0.03] border border-border/60 break-words"
+                    className="flex flex-col gap-1 px-2.5 py-2 rounded-lg bg-foreground/[0.03] border border-border/60"
                   >
-                    <span className="text-secondary shrink-0 tabular-nums">
-                      {formatEntryTime(entry.tsMs)}
-                    </span>
-                    <span
-                      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase leading-none shrink-0 ${getLevelBadgeClass(level)}`}
-                    >
-                      {level}
-                    </span>
-                    <span className="text-primary/90 font-semibold shrink-0">
-                      [{entry.scope}]
-                    </span>
-                    <span className="text-foreground whitespace-pre-wrap break-all min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-secondary shrink-0 tabular-nums text-[10px] sm:text-[11px]">
+                        {formatEntryTime(entry.tsMs)}
+                      </span>
+                      <span
+                        className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[9px] sm:text-[10px] font-semibold uppercase leading-none shrink-0 ${getLevelBadgeClass(level)}`}
+                      >
+                        {level}
+                      </span>
+                      <span className="text-primary/90 font-semibold text-[10px] sm:text-[11px] break-all">
+                        [{entry.scope}]
+                      </span>
+                    </div>
+                    <div className="text-foreground whitespace-pre-wrap break-words leading-snug text-[11px] sm:text-xs">
                       {entry.message}
-                    </span>
+                    </div>
                   </div>
                 );
               })}

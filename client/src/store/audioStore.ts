@@ -124,7 +124,9 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
     const validEngDur = engDur > 0 && isFinite(engDur) ? engDur : 0;
     const stateDur = state.duration > 0 && isFinite(state.duration) ? state.duration : 0;
     const trackDur = currentTrack?.duration && isFinite(currentTrack.duration) && currentTrack.duration > 0 ? currentTrack.duration : 0;
-    const targetDuration = validEngDur || stateDur || trackDur;
+    const targetDuration = isDeviceActive
+      ? (validEngDur || stateDur || trackDur)
+      : (trackDur || stateDur || validEngDur);
     const safeVal = typeof val === 'number' && isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
     const targetTime = safeVal * targetDuration;
 

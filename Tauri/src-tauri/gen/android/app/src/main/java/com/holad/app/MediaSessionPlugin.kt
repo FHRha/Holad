@@ -69,7 +69,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     companion object {
         private const val TAG = "MediaSessionPlugin"
-        private const val DEVICE_CHANGE_DEBOUNCE_MS = 300L
+        private const val DEVICE_CHANGE_DEBOUNCE_MS = 1200L
 
         var instance: MediaSessionPlugin? = null
             private set
