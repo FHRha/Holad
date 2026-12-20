@@ -62,7 +62,9 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             private set
 
         @Volatile
+        @set:JvmName("setConnectActiveInternal")
         var isConnectActive: Boolean = false
+            private set
 
         var isAppInForeground: Boolean = true
             private set
