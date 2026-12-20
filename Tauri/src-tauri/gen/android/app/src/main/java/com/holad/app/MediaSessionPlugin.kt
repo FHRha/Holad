@@ -73,6 +73,17 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
         var instance: MediaSessionPlugin? = null
             private set
+
+        @JvmStatic
+        private external fun nativeLog(level: String, scope: String, message: String)
+
+        fun logToNative(level: String, scope: String, message: String) {
+            try {
+                nativeLog(level, scope, message)
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private var mediaService: MediaService? = null
@@ -471,6 +482,13 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
             val prevHeadphones = wasHeadphones
             wasHeadphones = isNowHeadphones
             MediaService.isHeadphonesActive = isNowHeadphones
+            val devName = currentDevice.optString("name", "unknown")
+            val devType = currentDevice.optString("type", "unknown")
+            logToNative(
+                "info",
+                "AudioDevice",
+                "deviceStateChange reason=$triggerReason type=$devType headphones=$prevHeadphones->$isNowHeadphones name=$devName"
+            )
             notifyNativeAudioDeviceChanged(triggerReason)
 
             mainHandler.post {

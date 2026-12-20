@@ -664,6 +664,7 @@ fn update_android_media_service(
 
     if let Err(e) = result {
         log::warn!("[ConnectWS] update_android_media_service failed: {}", e);
+        crate::session_log::warn("MediaJNI", format!("update_android_media_service failed: {}", e));
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
@@ -714,9 +715,15 @@ fn set_android_connect_active(active: bool) {
 
     if let Err(e) = result {
         log::warn!("[ConnectWS] set_android_connect_active({}) failed: {}", active, e);
+        crate::session_log::warn(
+            "MediaJNI",
+            format!("set_android_connect_active({}) failed: {}", active, e),
+        );
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
+    } else {
+        crate::session_log::info("MediaJNI", format!("set_android_connect_active({})", active));
     }
 }
 
@@ -888,6 +895,15 @@ fn load_queue_index_with_transition(
     };
     let _ = app.emit("native-queue-changed", &payload);
     update_media_controls_for_item(&app, &item, true, 0.0);
+    crate::session_log::info(
+        "ConnectWS",
+        format!(
+            "load_queue_index start idx={} id={} crossfade={}",
+            next_index,
+            item.id,
+            crossfade_opts.is_some()
+        ),
+    );
 
     std::thread::Builder::new()
         .name("holad-native-queue-load".to_string())
@@ -904,6 +920,13 @@ fn load_queue_index_with_transition(
                         current_gen,
                         expected_generation
                     );
+                    crate::session_log::info(
+                        "ConnectWS",
+                        format!(
+                            "load_queue_index abort idx={} id={} token={} gen={}",
+                            next_index, item.id, my_token, current_gen
+                        ),
+                    );
                     return;
                 }
                 let res = if let Some((dur, curve, tx, ty)) = crossfade_opts {
@@ -913,6 +936,13 @@ fn load_queue_index_with_transition(
                 };
                 match res {
                     Ok(state) => {
+                        crate::session_log::info(
+                            "ConnectWS",
+                            format!(
+                                "load_queue_index ok idx={} id={} dur={:.1}s",
+                                next_index, item.id, state.duration
+                            ),
+                        );
                         let _ = app.emit("playback-state-changed", state.clone());
                         if is_active_device.load(Ordering::Acquire) && !queue_snapshot.is_jam_follower {
                             if let Ok(cfg_guard) = active_config.lock() {
@@ -931,6 +961,10 @@ fn load_queue_index_with_transition(
                     }
                     Err(e) => {
                         log::warn!("[ConnectWS] Native queue load_source failed: {}", e);
+                        crate::session_log::error(
+                            "ConnectWS",
+                            format!("load_queue_index err idx={} id={}: {}", next_index, item.id, e),
+                        );
                         update_media_controls_for_item(&app, &item, false, 0.0);
                         let _ = app.emit(
                             "native-playback-state-changed",
@@ -1299,6 +1333,13 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
                         attempt_num,
                         delay_ms
                     );
+                    crate::session_log::warn(
+                        "ConnectWS",
+                        format!(
+                            "premature EOF ({:.1}s/{:.1}s) id={} retry #{} in {}ms",
+                            st.current_time, st.duration, cur_item.id, attempt_num, delay_ms
+                        ),
+                    );
                     let app_clone = app.clone();
                     let retry_arc = Arc::clone(&manager.retry_state);
                     let url_clone = cur_item.stream_url.clone();
@@ -1376,6 +1417,7 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
     }
 
     if let Some(idx) = next_idx {
+        crate::session_log::info("ConnectWS", format!("track_ended advance -> idx={}", idx));
         load_queue_index_async(
             app.clone(),
             Arc::clone(&manager.queue),
@@ -1515,6 +1557,14 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
         };
         (plan, current_item, guard.clone())
     };
+
+    crate::session_log::info(
+        "MediaAction",
+        match seek_time_sec {
+            Some(sec) => format!("action={} seek={:.2}s plan={:?}", action, sec, plan),
+            None => format!("action={} plan={:?}", action, plan),
+        },
+    );
 
     match plan {
         NativeMediaActionPlan::Unhandled => false,
@@ -1791,6 +1841,10 @@ pub extern "C" fn Java_com_holad_app_MediaSessionPlugin_nativeOnAudioDeviceChang
         "[ConnectWS] JNI nativeOnAudioDeviceChanged (reason={}); scheduling device recovery",
         reason_str
     );
+    crate::session_log::info(
+        "AudioDevice",
+        format!("nativeOnAudioDeviceChanged reason={}", reason_str),
+    );
     let _ = std::thread::Builder::new()
         .name("holad-audio-device-change".to_string())
         .spawn(move || {
@@ -1851,6 +1905,24 @@ fn execute_remote_command(
     let Some(cmd) = extract_command_type(data) else {
         return false;
     };
+    let seek_info = if cmd == "seek" {
+        extract_seek_seconds(data)
+            .map(|p| format!(" pos={:.2}s", p))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let vol_info = if matches!(cmd.as_str(), "volume" | "setvolume") {
+        extract_f64_param(data, &["volume", "level"])
+            .map(|v| format!(" vol={:.2}", v))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    crate::session_log::info(
+        "ConnectWS",
+        format!("remoteCommand cmd={}{}{}", cmd, seek_info, vol_info),
+    );
 
     let (current_item, queue_snapshot) = {
         let Ok(guard) = queue_arc.lock() else {
@@ -2111,6 +2183,7 @@ fn handle_incoming_text(
             }
         }
         "holad_authError" => {
+            crate::session_log::error("ConnectWS", "holad_authError received from server");
             let _ = app.emit("connect-ws:auth-error", &envelope.data);
             return false;
         }
@@ -2155,13 +2228,17 @@ fn run_ws_worker(
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
 ) {
     let mut attempt: u32 = 0;
-    let mut ever_connected = false;
 
     while !stop_flag.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == my_gen {
+        let status_label = if attempt == 0 { "connecting" } else { "reconnecting" };
+        crate::session_log::info(
+            "ConnectWS",
+            format!("WS {} attempt={} gen={}", status_label, attempt, my_gen),
+        );
         let _ = app.emit(
             "connect-ws:status",
             serde_json::json!({
-                "status": if attempt == 0 { "connecting" } else { "reconnecting" },
+                "status": status_label,
                 "attempt": attempt,
                 "roomId": config.room_id,
                 "deviceId": config.device_id,
@@ -2172,16 +2249,17 @@ fn run_ws_worker(
         let mut last_error: Option<String> = None;
         match tungstenite::connect(config.ws_url.as_str()) {
             Ok((mut socket, _resp)) => {
-                ever_connected = true;
                 configure_socket_timeout(&socket);
                 attempt = 0;
 
                 if let Ok(join_msg) = build_join_room_message(&config) {
                     if let Err(e) = socket.send(Message::Text(join_msg.into())) {
                         log::warn!("[ConnectWS] Failed to send holad_joinRoom: {}", e);
+                        crate::session_log::warn("ConnectWS", format!("joinRoom send failed: {}", e));
                         let _ = socket.close(None);
                         continue;
                     }
+                    crate::session_log::info("ConnectWS", format!("WS connected, joinRoom sent (room={})", config.room_id));
                 }
 
                 let _ = app.emit(
@@ -2210,6 +2288,7 @@ fn run_ws_worker(
 
                     if last_pong.elapsed() > Duration::from_secs(45) {
                         log::warn!("[ConnectWS] Pong timeout (>45s without response), reconnecting");
+                        crate::session_log::warn("ConnectWS", "pong timeout (>45s), reconnecting");
                         let _ = socket.close(None);
                         break;
                     }
@@ -2321,6 +2400,7 @@ fn run_ws_worker(
                         }
                         Ok(Message::Close(_)) => {
                             log::info!("[ConnectWS] Server closed connection");
+                            crate::session_log::info("ConnectWS", "server closed WS connection");
                             break;
                         }
                         Ok(Message::Ping(payload)) => {
@@ -2333,6 +2413,7 @@ fn run_ws_worker(
                         Err(e) if is_would_block_or_timeout(&e) => {}
                         Err(e) => {
                             log::warn!("[ConnectWS] Read error: {}", e);
+                            crate::session_log::warn("ConnectWS", format!("WS read error: {}", e));
                             break;
                         }
                     }
@@ -2347,23 +2428,11 @@ fn run_ws_worker(
             Err(e) => {
                 let err_str = e.to_string();
                 log::warn!("[ConnectWS] Connection failed (attempt {}): {}", attempt, err_str);
-                last_error = Some(err_str.clone());
-                if !ever_connected && attempt >= 2 {
-                    #[cfg(target_os = "android")]
-                    set_android_connect_active(false);
-                    let _ = app.emit(
-                        "connect-ws:status",
-                        serde_json::json!({
-                            "status": "fallback",
-                            "attempt": attempt,
-                            "error": err_str,
-                            "roomId": config.room_id,
-                            "deviceId": config.device_id,
-                            "generation": my_gen,
-                        }),
-                    );
-                    return;
-                }
+                crate::session_log::warn(
+                    "ConnectWS",
+                    format!("WS connect failed (attempt {}): {}", attempt, err_str),
+                );
+                last_error = Some(err_str);
             }
         }
 
@@ -2373,6 +2442,10 @@ fn run_ws_worker(
 
         let delay_ms = compute_reconnect_delay_ms(attempt);
         attempt = attempt.saturating_add(1);
+        crate::session_log::info(
+            "ConnectWS",
+            format!("WS reconnecting attempt={} delay={}ms", attempt, delay_ms),
+        );
         let _ = app.emit(
             "connect-ws:status",
             serde_json::json!({

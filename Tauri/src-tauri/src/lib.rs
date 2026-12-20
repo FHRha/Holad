@@ -5,6 +5,7 @@ mod discord_rpc;
 pub mod audio;
 pub mod media_controls;
 pub mod connect_ws;
+pub mod session_log;
 use std::sync::Mutex;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent};
@@ -781,7 +782,10 @@ pub fn run() {
         connect_ws::connect_ws_disconnect,
         connect_ws::audio_sync_native_queue,
         connect_ws::audio_set_transition_settings,
-        connect_ws::audio_set_sleep_timer
+        connect_ws::audio_set_sleep_timer,
+        session_log::app_get_session_logs,
+        session_log::app_clear_session_logs,
+        session_log::app_append_session_log
     ])
     .setup(|app| {
       connect_ws::set_app_handle(app.handle().clone());

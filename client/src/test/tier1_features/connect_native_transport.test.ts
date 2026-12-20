@@ -603,6 +603,13 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
       expect(adapter.connected).toBe(true);
       expect(disconnectSpy).not.toHaveBeenCalled();
 
+      // Legacy 'fallback' status must never switch Tauri to Socket.IO
+      const fallbackSpy = vi.fn();
+      adapter.on('connect_ws_fallback', fallbackSpy);
+      tauriListeners['connect-ws:status']?.({ payload: { status: 'fallback', generation: 2 } });
+      expect(fallbackSpy).not.toHaveBeenCalled();
+      expect(mockIo).not.toHaveBeenCalled();
+
       // Active playback + active device: reconnecting after wasConnected sets hasActiveOfflinePlayback(true)
       const track = createMockTrack('t1', 'Offline Track', 180);
       usePlayerStore.setState({

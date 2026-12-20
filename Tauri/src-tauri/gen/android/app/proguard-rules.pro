@@ -28,6 +28,7 @@
 -keepclassmembers class com.holad.app.MediaSessionPlugin {
     native boolean nativeOnMediaAction(java.lang.String, double);
     native void nativeOnAudioDeviceChanged(java.lang.String);
+    static native void nativeLog(java.lang.String, java.lang.String, java.lang.String);
 }
 -keepclassmembers class com.holad.app.MainActivity {
     public static native void initNdkContext(android.content.Context);

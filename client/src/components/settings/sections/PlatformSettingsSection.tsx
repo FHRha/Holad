@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DownloadCloud, Monitor, LogOut, User, Server } from 'lucide-react';
+import { DownloadCloud, Monitor, LogOut, User, Server, ScrollText } from 'lucide-react';
 import { useSettingsStore } from '../../../store/settingsStore';
 import { useAuthStore } from '../../../store/authStore';
 import { UpdateService } from '../../../services/UpdateService';
@@ -9,6 +9,7 @@ import { clearAppCache } from '../../../utils/storage';
 import { isTauriDesktop } from '../../../utils/platform';
 import SettingSection from '../SettingSection';
 import { SettingToggle } from '../controls';
+import SessionLogsModal from '../../modals/SessionLogsModal';
 
 export interface PlatformSettingsSectionProps {
   variant?: 'desktop' | 'mobile' | 'auto';
@@ -27,6 +28,7 @@ export default function PlatformSettingsSection({
   const settings = useSettingsStore();
   const { user, url, setAuthenticated, setCredentials, logout } = useAuthStore();
   const [appVersion, setAppVersion] = useState<string>('');
+  const [logsOpen, setLogsOpen] = useState(false);
 
   const isMobileMode = variant === 'mobile' || (variant === 'auto' && isMobile);
 
@@ -129,7 +131,18 @@ export default function PlatformSettingsSection({
               onChange={(checked) => settings.setIncludePrereleases(checked)}
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => setLogsOpen(true)}
+            className="flex items-center justify-center gap-2 w-full bg-foreground/[0.03] hover:bg-foreground/[0.06] text-foreground font-semibold py-2.5 px-4 rounded-xl border border-border transition-colors text-xs shadow-sm"
+          >
+            <ScrollText size={16} />
+            <span>Логи приложения</span>
+          </button>
         </div>
+
+        <SessionLogsModal isOpen={logsOpen} onClose={() => setLogsOpen(false)} />
       </div>
     );
   }
@@ -212,7 +225,7 @@ export default function PlatformSettingsSection({
             </button>
           </div>
 
-          <div className="border-t border-border pt-3">
+          <div className="border-t border-border pt-3 flex items-center justify-between gap-3">
             <SettingToggle
               title={t('settings.include_prereleases', 'Получать предварительные сборки (бета-версии)')}
               description={t('settings.include_prereleases_desc', 'Проверять и предлагать к установке тестовые pre-release версии')}
@@ -220,8 +233,21 @@ export default function PlatformSettingsSection({
               onChange={(checked) => settings.setIncludePrereleases(checked)}
             />
           </div>
+
+          <div className="border-t border-border pt-3 flex justify-start">
+            <button
+              type="button"
+              onClick={() => setLogsOpen(true)}
+              className="flex items-center justify-center gap-2 bg-foreground/[0.03] hover:bg-foreground/[0.06] text-foreground font-semibold py-2 px-3.5 rounded-xl border border-border transition-colors text-xs shadow-sm"
+            >
+              <ScrollText size={15} />
+              <span>Логи приложения</span>
+            </button>
+          </div>
         </div>
       </SettingSection>
+
+      <SessionLogsModal isOpen={logsOpen} onClose={() => setLogsOpen(false)} />
     </div>
   );
 }

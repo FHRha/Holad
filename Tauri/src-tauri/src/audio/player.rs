@@ -647,6 +647,7 @@ impl AudioPlayer {
 
         if let Err(e) = self.ensure_device_sink() {
             mark_error();
+            crate::session_log::error("Audio", format!("load_source sink err: {}", e));
             return Err(e);
         }
         self.cancel_queued_tracks();
@@ -657,6 +658,7 @@ impl AudioPlayer {
                 Ok(res) => res,
                 Err(e) => {
                     mark_error();
+                    crate::session_log::error("Audio", format!("load_source open err: {}", e));
                     return Err(e);
                 }
             };
@@ -744,6 +746,13 @@ impl AudioPlayer {
             self.cancel_track_source_if_incomplete(&old_src.url, &old_src.input, &old_src.cancel);
         }
 
+        crate::session_log::info(
+            "Audio",
+            format!(
+                "load_source ok gen={} dur={:.1}s autoplay={} pos={:.1}s",
+                current_gen, duration_secs, autoplay, initial_pos
+            ),
+        );
         Ok(self.get_state())
     }
 
@@ -870,6 +879,10 @@ impl AudioPlayer {
             }
         };
 
+        crate::session_log::info(
+            "Audio",
+            format!("crossfade start dur={:.2}s curve={:?}", duration_secs, curve),
+        );
         let (input, duration_secs_total, cancel) = match self.acquire_media_input(
             path_or_url,
             current_gen,
@@ -878,6 +891,7 @@ impl AudioPlayer {
             Ok(res) => res,
             Err(e) => {
                 reset_crossfading_on_err();
+                crate::session_log::error("Audio", format!("crossfade open err: {}", e));
                 return Err(e);
             }
         };
@@ -911,6 +925,7 @@ impl AudioPlayer {
             Ok(p) => p,
             Err(e) => {
                 reset_crossfading_on_err();
+                crate::session_log::error("Audio", format!("crossfade decode err: {}", e));
                 return Err(e);
             }
         };
@@ -1209,15 +1224,33 @@ impl AudioPlayer {
                             meta.start_offset_secs = 0.0;
                         }
                     }
+                    crate::session_log::info(
+                        "Audio",
+                        format!("seek try_seek ok pos={:.2}s/{:.1}s", pos, duration),
+                    );
                     return Ok(self.get_state());
                 }
                 Err(e) => {
                     log::debug!("player.try_seek failed: {:?}, falling back to reload & skip", e);
+                    crate::session_log::warn(
+                        "Audio",
+                        format!("seek try_seek failed ({:?}), reloading pos={:.2}s/{:.1}s", e, pos, duration),
+                    );
                 }
             }
         }
 
-        self.seek_by_reload(&url, pos)?;
+        if let Err(e) = self.seek_by_reload(&url, pos) {
+            crate::session_log::error(
+                "Audio",
+                format!("seek reload err pos={:.2}s/{:.1}s: {}", pos, duration, e),
+            );
+            return Err(e);
+        }
+        crate::session_log::info(
+            "Audio",
+            format!("seek reload ok pos={:.2}s/{:.1}s", pos, duration),
+        );
         Ok(self.get_state())
     }
 
@@ -1467,6 +1500,7 @@ impl AudioPlayer {
 
     pub fn recover_output_sink(&self) -> Result<AudioState, String> {
         let _load_guard = self.load_lock.lock().unwrap();
+        crate::session_log::info("Audio", "recover_output_sink start");
 
         // Capture playback state directly from metadata (not get_state(), which may
         // transiently report Ended if player.empty() happened because the sink died).
@@ -1494,14 +1528,23 @@ impl AudioPlayer {
         self.sink_invalidated.store(false, Ordering::Release);
 
         let dev_id = self.selected_device_id.lock().unwrap().clone();
-        let new_sink = Self::open_sink_for_device(dev_id.as_deref(), Arc::clone(&self.sink_invalidated))?;
+        let new_sink = match Self::open_sink_for_device(dev_id.as_deref(), Arc::clone(&self.sink_invalidated)) {
+            Ok(s) => s,
+            Err(e) => {
+                crate::session_log::error("Audio", format!("recover_output_sink open err: {}", e));
+                return Err(e);
+            }
+        };
         {
             let mut sink_guard = self.sink.lock().unwrap();
             *sink_guard = Some(new_sink);
         }
 
         if should_restore {
-            self.seek_by_reload_locked(&url, saved_pos)?;
+            if let Err(e) = self.seek_by_reload_locked(&url, saved_pos) {
+                crate::session_log::error("Audio", format!("recover_output_sink restore err: {}", e));
+                return Err(e);
+            }
             if was_playing {
                 let player_guard = self.player.lock().unwrap();
                 let mut meta = self.meta.lock().unwrap();
@@ -1523,6 +1566,10 @@ impl AudioPlayer {
             }
         }
 
+        crate::session_log::info(
+            "Audio",
+            format!("recover_output_sink ok restore={} pos={:.1}s playing={}", should_restore, saved_pos, was_playing),
+        );
         Ok(self.get_state())
     }
 
@@ -1669,6 +1716,7 @@ impl AudioPlayer {
                     ready
                 };
                 if should_attempt {
+                    crate::session_log::warn("Audio", "tick_position sink invalidated, triggering recovery");
                     if let Err(e) = self.recover_output_sink() {
                         log::warn!("[AudioPlayer] Auto sink recovery failed: {}", e);
                     }
@@ -1678,6 +1726,9 @@ impl AudioPlayer {
         }
 
         let transitioned = self.check_gapless_transition();
+        if transitioned {
+            crate::session_log::info("Audio", "tick_position gapless transition promoted");
+        }
         let has_valid_sink = !sink_invalidated && self.sink.lock().unwrap().is_some();
 
         let (should_loop, loop_url) = {

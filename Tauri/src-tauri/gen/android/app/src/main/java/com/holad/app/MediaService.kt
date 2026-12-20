@@ -117,6 +117,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         fun setConnectActive(active: Boolean) {
             if (isConnectActive == active) return
             Log.i("MediaService", "setConnectActive: active=$active")
+            MediaSessionPlugin.logToNative("info", "MediaService", "setConnectActive active=$active")
             isConnectActive = active
             val svc = instance ?: return
             svc.mainHandler.post {
@@ -183,6 +184,11 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
             val svc = instance
             if (svc == null) {
+                MediaSessionPlugin.logToNative(
+                    "warn",
+                    "MediaService",
+                    "updateFromNative svc=null isPlaying=$isPlaying fg=$isAppInForeground"
+                )
                 if (isPlaying && !isAppInForeground) {
                     appContext?.let { ctx ->
                         try {
@@ -247,6 +253,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent?.action) {
                 // Headphone unplugged / bluetooth disconnected
+                MediaSessionPlugin.logToNative("warn", "MediaService", "ACTION_AUDIO_BECOMING_NOISY playing=$isPlayingState")
                 markPlaybackPaused()
                 if (isPlayingState) {
                     updatePlaybackState(false, currentPositionMs, 0f, isStreamingState)
@@ -270,6 +277,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     override fun onCreate() {
         super.onCreate()
         Log.i("MediaService", "MediaService onCreate called")
+        MediaSessionPlugin.logToNative("info", "MediaService", "onCreate")
         appContext = applicationContext
         instance = this
         isRunning = true
@@ -316,6 +324,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        MediaSessionPlugin.logToNative("info", "MediaService", "onDestroy")
         mainHandler.removeCallbacks(releaseLocksRunnable)
         releaseWakeLock()
         releaseWifiLock()
@@ -647,6 +656,18 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     }
 
     override fun onAudioFocusChange(focusChange: Int) {
+        val label = when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "LOSS_CAN_DUCK"
+            AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+            else -> focusChange.toString()
+        }
+        MediaSessionPlugin.logToNative(
+            "info",
+            "MediaService",
+            "onAudioFocusChange $label playing=$isPlayingState"
+        )
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 // Permanent loss of audio focus (e.g. another media app started)

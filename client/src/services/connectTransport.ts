@@ -192,10 +192,6 @@ class NativeTauriConnectTransport implements ConnectTransport {
                 }
               }
               this.dispatch('connect_ws_status', payload);
-            } else if (status === 'fallback') {
-              adapter.connected = false;
-              this.cleanupListeners();
-              this.dispatch('connect_ws_fallback', payload);
             } else if (status === 'disconnected') {
               const wasConnected = adapter.connected;
               adapter.connected = false;
@@ -312,8 +308,8 @@ class SocketIoConnectTransport implements ConnectTransport {
   }
 }
 
-export function createConnectTransport(forceSocketIo = false): ConnectTransport {
-  if (!forceSocketIo && isNativeTransportAvailable()) {
+export function createConnectTransport(): ConnectTransport {
+  if (isNativeTransportAvailable()) {
     return new NativeTauriConnectTransport();
   }
   return new SocketIoConnectTransport();

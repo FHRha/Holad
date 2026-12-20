@@ -27,7 +27,10 @@
           "update_discord_activity",
           "connect_ws_connect",
           "connect_ws_send",
-          "connect_ws_disconnect"
+          "connect_ws_disconnect",
+          "app_get_session_logs",
+          "app_clear_session_logs",
+          "app_append_session_log"
         ],
         "deny": []
       }

@@ -178,6 +178,10 @@ impl AudioService {
                                         != Some(next_item.stream_url.as_str())
                                 {
                                     last_preloaded_url = Some(next_item.stream_url.clone());
+                                    crate::session_log::info(
+                                        "AudioTicker",
+                                        format!("preload trigger next_idx={} id={}", next_idx, next_item.id),
+                                    );
                                     let p = Arc::clone(&audio_service.player);
                                     let url = next_item.stream_url.clone();
                                     let failed_flag = Arc::clone(&failed_preload);
@@ -186,6 +190,10 @@ impl AudioService {
                                         .spawn(move || {
                                             if let Err(e) = p.preload(&url) {
                                                 log::debug!("[AudioTicker] Preload failed: {}", e);
+                                                crate::session_log::warn(
+                                                    "AudioTicker",
+                                                    format!("preload failed: {}", e),
+                                                );
                                                 if let Ok(mut f) = failed_flag.lock() {
                                                     *f = Some((url, Instant::now()));
                                                 }
@@ -202,6 +210,10 @@ impl AudioService {
                                         != Some(next_item.stream_url.as_str())
                                 {
                                     last_gapless_url = Some(next_item.stream_url.clone());
+                                    crate::session_log::info(
+                                        "AudioTicker",
+                                        format!("gapless trigger next_idx={} id={}", next_idx, next_item.id),
+                                    );
                                     let p = Arc::clone(&audio_service.player);
                                     let url = next_item.stream_url.clone();
                                     let failed_flag = Arc::clone(&failed_gapless);
@@ -212,6 +224,10 @@ impl AudioService {
                                                 log::debug!(
                                                     "[AudioTicker] queue_gapless failed: {}",
                                                     e
+                                                );
+                                                crate::session_log::warn(
+                                                    "AudioTicker",
+                                                    format!("gapless failed: {}", e),
                                                 );
                                                 if let Ok(mut f) = failed_flag.lock() {
                                                     *f = Some((url, Instant::now()));
@@ -232,6 +248,13 @@ impl AudioService {
                                         settings.crossfade_duration_secs.min(state.duration * 0.35);
                                     if remaining <= trigger_window {
                                         last_crossfade_gen = Some(state.generation);
+                                        crate::session_log::info(
+                                            "AudioTicker",
+                                            format!(
+                                                "crossfade trigger next_idx={} id={} rem={:.1}s",
+                                                next_idx, next_item.id, remaining
+                                            ),
+                                        );
                                         crate::connect_ws::trigger_native_crossfade_advance(
                                             &app,
                                             next_idx,
