@@ -15,6 +15,7 @@ import {
   useAudioEngine,
   buildNativeQueueItems,
   applyNativeQueueChanged,
+  applyNativePlaybackStateChanged,
 } from '../../hooks/useAudioEngine';
 import { TauriAudioBackend } from '../../audio/TauriAudioBackend';
 import { handleRemoteCommand } from '../../connect/remoteCommandHandler';
@@ -273,6 +274,39 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
       expect(items[1].isUnavailable).toBe(true);
       expect(items[2].streamUrl).toBe('https://cdn/t3.mp3');
       expect(items[2].isUnavailable).toBe(false);
+      useDownloadStore.setState({ downloads: {} });
+    });
+
+    it('percent-encodes %, #, and ? in local download file:// URIs without double-encoding', () => {
+      useDownloadStore.setState({
+        downloads: {
+          t1: {
+            id: 't1',
+            name: 'Special Android',
+            type: 'track',
+            status: 'completed',
+            progress: 100,
+            path: '/storage/emulated/0/Music/100% #1 song?.flac',
+            timestamp: Date.now(),
+          },
+          t2: {
+            id: 't2',
+            name: 'Special Windows',
+            type: 'track',
+            status: 'completed',
+            progress: 100,
+            path: 'C:\\Music\\Track #2 50%?mix.mp3',
+            timestamp: Date.now(),
+          },
+        },
+      });
+
+      const t1 = createMockTrack('t1', 'Special Android', 180);
+      const t2 = createMockTrack('t2', 'Special Windows', 200);
+      const items = buildNativeQueueItems([t1, t2]);
+
+      expect(items[0].streamUrl).toBe('file:///storage/emulated/0/Music/100%25 %231 song%3F.flac');
+      expect(items[1].streamUrl).toBe('file:///C:/Music/Track %232 50%25%3Fmix.mp3');
       useDownloadStore.setState({ downloads: {} });
     });
 
@@ -658,6 +692,132 @@ describe('Native Tauri Connect Transport & Queue Sync', () => {
       expect(useAudioStore.getState().progress).toBeCloseTo(50, 2);
 
       unmount();
+    });
+
+    it('handleRemoteCommand respects nativeHandled for setVolume without calling store.setVolume', () => {
+      usePlayerStore.setState({ volume: 0.8 });
+      const setVolumeSpy = vi.spyOn(usePlayerStore.getState(), 'setVolume');
+
+      const ctx = {
+        socket: { emit: vi.fn() } as any,
+        deviceId: 'dev-1',
+        roomId: 'room-1',
+        activeDeviceId: 'dev-1',
+        lastPausedAt: null,
+      };
+
+      handleRemoteCommand({ type: 'setVolume', payload: 0.35, nativeHandled: true }, ctx);
+      expect(setVolumeSpy).not.toHaveBeenCalled();
+      expect(usePlayerStore.getState().volume).toBeCloseTo(0.35, 4);
+
+      handleRemoteCommand({ type: 'setVolume', payload: 0.6 }, ctx);
+      expect(setVolumeSpy).toHaveBeenCalledWith(0.6);
+
+      setVolumeSpy.mockRestore();
+    });
+
+    it('TauriAudioBackend markNativeVolumeHandled/consumeNativeVolumeHandled suppresses duplicate audio_set_volume', () => {
+      setTauriMode(true);
+      const backend = TauriAudioBackend.getInstance();
+      backend.markNativeVolumeHandled(0.42);
+      expect(backend.consumeNativeVolumeHandled(0.42)).toBe(true);
+      // Consumed once; subsequent check returns false
+      expect(backend.consumeNativeVolumeHandled(0.42)).toBe(false);
+
+      backend.markNativeVolumeHandled(0.5);
+      // Different manual value does not match and clears pending flag
+      expect(backend.consumeNativeVolumeHandled(0.75)).toBe(false);
+      expect(backend.consumeNativeVolumeHandled(0.5)).toBe(false);
+    });
+
+    it('applyNativeQueueChanged does not set initialPosition for paused native tracks and avoids redundant seek', async () => {
+      setTauriMode(true);
+      const t1 = createMockTrack('t1', 'Paused Native Track', 200);
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        isPlaying: false,
+        initialPosition: 0,
+        isSessionHydrated: true,
+        playActionId: 0,
+      });
+      useAudioStore.setState({ duration: 200, progress: 0 });
+      useHoladStore.setState({ activeDeviceId: null });
+      localStorage.setItem('holad_track', 't1');
+      localStorage.setItem('holad_time', '99');
+
+      const audioRefs: [React.RefObject<HTMLAudioElement | null>, React.RefObject<HTMLAudioElement | null>] = [
+        { current: null },
+        { current: null },
+      ];
+
+      const { unmount } = renderHook(() => useAudioEngine(audioRefs, t1));
+
+      await vi.waitFor(() => {
+        expect(tauriListeners['native-queue-changed']).toBeDefined();
+      });
+
+      mockInvoke.mockClear();
+
+      act(() => {
+        tauriListeners['native-queue-changed']?.({
+          payload: { currentIndex: 0, trackId: 't1', isPlaying: false, positionSec: 40 },
+        });
+      });
+
+      expect(usePlayerStore.getState().initialPosition).toBe(0);
+      expect(useAudioStore.getState().progress).toBeCloseTo(20, 2);
+
+      await new Promise((r) => setTimeout(r, 20));
+      const seekCalls = mockInvoke.mock.calls.filter((c) => c[0] === 'audio_seek');
+      expect(seekCalls).toHaveLength(0);
+
+      unmount();
+    });
+
+    it('bumps playActionId from 0 when native sends isPlaying=true on cold start', () => {
+      const t1 = createMockTrack('t1', 'Cold Start Track', 180);
+      usePlayerStore.setState({
+        queue: [t1],
+        currentIndex: 0,
+        isPlaying: false,
+        playActionId: 0,
+      });
+
+      const refs = {
+        prevTrackIdRef: { current: null as string | null },
+        loadedNativeTrackIdRef: { current: null as string | null },
+        prevIsPlayingRef: { current: false },
+        latestTrackIdRef: { current: null as string | null },
+        latestPositionRef: { current: 0 },
+        engine: {
+          getActiveTrackId: vi.fn(() => null),
+          setCurrentTrack: vi.fn(),
+        } as any,
+      };
+
+      applyNativeQueueChanged(
+        { currentIndex: 0, trackId: 't1', isPlaying: true, positionSec: 0 },
+        refs
+      );
+      expect(usePlayerStore.getState().isPlaying).toBe(true);
+      expect(usePlayerStore.getState().playActionId).toBe(1);
+
+      // Reset to cold-start and test applyNativePlaybackStateChanged
+      usePlayerStore.setState({ isPlaying: false, playActionId: 0 });
+      applyNativePlaybackStateChanged(
+        { isPlaying: true, positionSec: 10, trackId: 't1' },
+        { prevIsPlayingRef: refs.prevIsPlayingRef, latestPositionRef: refs.latestPositionRef }
+      );
+      expect(usePlayerStore.getState().isPlaying).toBe(true);
+      expect(usePlayerStore.getState().playActionId).toBe(1);
+
+      // When already > 0, does not bump again
+      applyNativePlaybackStateChanged(
+        { isPlaying: true, positionSec: 20, trackId: 't1' },
+        { prevIsPlayingRef: refs.prevIsPlayingRef, latestPositionRef: refs.latestPositionRef }
+      );
+      expect(usePlayerStore.getState().playActionId).toBe(1);
     });
   });
 });

@@ -138,6 +138,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     init {
         instance = this
+        MediaService.appContext = activity.applicationContext
         Log.i(TAG, "MediaSessionPlugin instantiated! Starting bindMediaService & audio device tracking...")
         bindMediaService()
         initAudioDeviceTracking()

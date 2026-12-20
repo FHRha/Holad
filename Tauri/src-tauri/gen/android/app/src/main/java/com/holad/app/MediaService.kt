@@ -51,6 +51,9 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             private set
 
         @Volatile
+        var appContext: Context? = null
+
+        @Volatile
         var isRunning: Boolean = false
             private set
 
@@ -162,7 +165,19 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             pendingNativeIsStreaming = isStreaming
             hasPendingNativeUpdate = true
 
-            val svc = instance ?: return
+            val svc = instance
+            if (svc == null) {
+                if (isPlaying && !isAppInForeground) {
+                    appContext?.let { ctx ->
+                        try {
+                            ContextCompat.startForegroundService(ctx, Intent(ctx, MediaService::class.java))
+                        } catch (e: Exception) {
+                            Log.w("MediaService", "Failed to restart MediaService from native background update", e)
+                        }
+                    }
+                }
+                return
+            }
             svc.mainHandler.post {
                 hasPendingNativeUpdate = false
                 svc.updateMetadata(title, artist, album, durationMs, normalizedCover)
@@ -237,6 +252,7 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     override fun onCreate() {
         super.onCreate()
         Log.i("MediaService", "MediaService onCreate called")
+        appContext = applicationContext
         instance = this
         isRunning = true
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager

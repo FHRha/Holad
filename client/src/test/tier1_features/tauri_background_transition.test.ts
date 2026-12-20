@@ -213,11 +213,7 @@ describe('TauriAudioBackend Mobile Background Auto-Next & Gapless', () => {
         backend.updateSettings({ preloadNextTrack: true, preloadLookaheadSeconds: 15 });
         useSettingsStore.setState({ preloadMode: 'always' });
 
-        expect(invokeMock).toHaveBeenCalledWith('audio_set_transition_settings', expect.objectContaining({
-            preloadEnabled: true,
-            preloadLookaheadSecs: 15,
-            networkPreloadAllowed: true,
-        }));
+        expect(invokeMock).not.toHaveBeenCalledWith('audio_set_transition_settings', expect.anything());
 
         const track1 = {
             ...createMockTrack('t1', 'Track 1', 100),

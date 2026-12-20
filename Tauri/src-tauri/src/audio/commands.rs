@@ -77,6 +77,11 @@ impl AudioService {
                 let mut last_preloaded_url: Option<String> = None;
                 let mut last_gapless_url: Option<String> = None;
                 let mut last_crossfade_gen: Option<u64> = None;
+                let failed_preload: Arc<std::sync::Mutex<Option<(String, Instant)>>> =
+                    Arc::new(std::sync::Mutex::new(None));
+                let failed_gapless: Arc<std::sync::Mutex<Option<(String, Instant)>>> =
+                    Arc::new(std::sync::Mutex::new(None));
+                const RETRY_COOLDOWN: Duration = Duration::from_secs(5);
 
                 loop {
                     std::thread::sleep(Duration::from_millis(200));
@@ -92,6 +97,12 @@ impl AudioService {
                             last_preloaded_url = None;
                             last_gapless_url = None;
                             last_crossfade_gen = None;
+                            if let Ok(mut f) = failed_preload.lock() {
+                                *f = None;
+                            }
+                            if let Ok(mut f) = failed_gapless.lock() {
+                                *f = None;
+                            }
                             crate::connect_ws::handle_native_gapless_transition(&app, &state);
                             let _ = app.emit("track-transitioned", state.clone());
                             emit_state(&app, &state);
@@ -101,6 +112,12 @@ impl AudioService {
                             last_preloaded_url = None;
                             last_gapless_url = None;
                             last_crossfade_gen = None;
+                            if let Ok(mut f) = failed_preload.lock() {
+                                *f = None;
+                            }
+                            if let Ok(mut f) = failed_gapless.lock() {
+                                *f = None;
+                            }
                             if state.status == PlaybackStatus::Ended {
                                 emit_track_ended(&app, &state);
                             }
@@ -132,6 +149,28 @@ impl AudioService {
                             if let Some((next_idx, next_item)) =
                                 crate::connect_ws::get_next_queue_item(&app)
                             {
+                                if let Ok(mut fp) = failed_preload.lock() {
+                                    if let Some((ref failed_url, failed_at)) = *fp {
+                                        if last_preloaded_url.as_deref()
+                                            == Some(failed_url.as_str())
+                                            && failed_at.elapsed() >= RETRY_COOLDOWN
+                                        {
+                                            last_preloaded_url = None;
+                                            *fp = None;
+                                        }
+                                    }
+                                }
+                                if let Ok(mut fg) = failed_gapless.lock() {
+                                    if let Some((ref failed_url, failed_at)) = *fg {
+                                        if last_gapless_url.as_deref() == Some(failed_url.as_str())
+                                            && failed_at.elapsed() >= RETRY_COOLDOWN
+                                        {
+                                            last_gapless_url = None;
+                                            *fg = None;
+                                        }
+                                    }
+                                }
+
                                 if settings.preload_enabled
                                     && settings.network_preload_allowed
                                     && remaining <= settings.preload_lookahead_secs
@@ -141,11 +180,15 @@ impl AudioService {
                                     last_preloaded_url = Some(next_item.stream_url.clone());
                                     let p = Arc::clone(&audio_service.player);
                                     let url = next_item.stream_url.clone();
+                                    let failed_flag = Arc::clone(&failed_preload);
                                     std::thread::Builder::new()
                                         .name("holad-ticker-preload".to_string())
                                         .spawn(move || {
                                             if let Err(e) = p.preload(&url) {
                                                 log::debug!("[AudioTicker] Preload failed: {}", e);
+                                                if let Ok(mut f) = failed_flag.lock() {
+                                                    *f = Some((url, Instant::now()));
+                                                }
                                             }
                                         })
                                         .ok();
@@ -161,6 +204,7 @@ impl AudioService {
                                     last_gapless_url = Some(next_item.stream_url.clone());
                                     let p = Arc::clone(&audio_service.player);
                                     let url = next_item.stream_url.clone();
+                                    let failed_flag = Arc::clone(&failed_gapless);
                                     std::thread::Builder::new()
                                         .name("holad-ticker-gapless".to_string())
                                         .spawn(move || {
@@ -169,6 +213,9 @@ impl AudioService {
                                                     "[AudioTicker] queue_gapless failed: {}",
                                                     e
                                                 );
+                                                if let Ok(mut f) = failed_flag.lock() {
+                                                    *f = Some((url, Instant::now()));
+                                                }
                                             }
                                         })
                                         .ok();
@@ -192,6 +239,7 @@ impl AudioService {
                                             settings.crossfade_curve,
                                             settings.crossfade_tension_x,
                                             settings.crossfade_tension_y,
+                                            Some(state.generation),
                                         );
                                     }
                                 }
@@ -227,6 +275,7 @@ pub async fn audio_load(
     position: Option<f64>,
 ) -> Result<AudioState, String> {
     service.start_ticker_if_needed(app.clone());
+    crate::connect_ws::cancel_pending_native_loads(&app);
     let autoplay_val = autoplay.unwrap_or(false);
     let player = Arc::clone(&service.player);
     let state = tauri::async_runtime::spawn_blocking(move || {
@@ -234,6 +283,7 @@ pub async fn audio_load(
     })
     .await
     .map_err(|e| format!("Audio load task failed: {}", e))??;
+    crate::connect_ws::reset_retry_state(&app);
     emit_state(&app, &state);
     Ok(state)
 }
@@ -283,6 +333,7 @@ pub async fn audio_pause(
     app: AppHandle,
     service: State<'_, AudioService>,
 ) -> Result<AudioState, String> {
+    crate::connect_ws::cancel_pending_native_loads(&app);
     let player = Arc::clone(&service.player);
     let state = tauri::async_runtime::spawn_blocking(move || player.pause())
         .await
@@ -296,6 +347,7 @@ pub async fn audio_stop(
     app: AppHandle,
     service: State<'_, AudioService>,
 ) -> Result<AudioState, String> {
+    crate::connect_ws::cancel_pending_native_loads(&app);
     let player = Arc::clone(&service.player);
     let state = tauri::async_runtime::spawn_blocking(move || player.stop())
         .await

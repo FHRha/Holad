@@ -69,7 +69,11 @@ export interface NativePlaybackStateChangedPayload {
 function toLocalFileUri(filePath: string): string {
   if (!filePath) return '';
   if (/^(file|https?|blob|asset):/i.test(filePath)) return filePath;
-  const normalized = filePath.replace(/\\/g, '/');
+  const normalized = filePath
+    .replace(/\\/g, '/')
+    .replace(/%/g, '%25')
+    .replace(/#/g, '%23')
+    .replace(/\?/g, '%3F');
   if (/^[a-zA-Z]:\//.test(normalized)) {
     return `file:///${normalized}`;
   }
@@ -118,6 +122,7 @@ export function applyNativeQueueChanged(
     prevIsPlayingRef: { current: boolean };
     latestTrackIdRef: { current: string | null };
     latestPositionRef: { current: number };
+    restoredLocalStorageTrackIdRef?: { current: string | null };
     engine: IAudioEngine;
   }
 ): void {
@@ -145,12 +150,16 @@ export function applyNativeQueueChanged(
     refs.loadedNativeTrackIdRef.current = nextTrackId;
     refs.latestTrackIdRef.current = nextTrackId;
     refs.latestPositionRef.current = posSec;
+    if (refs.restoredLocalStorageTrackIdRef) {
+      refs.restoredLocalStorageTrackIdRef.current = nextTrackId;
+    }
     if (targetTrack && refs.engine.getActiveTrackId?.() !== nextTrackId) {
       refs.engine.setCurrentTrack?.(targetTrack);
     }
   }
 
-  refs.prevIsPlayingRef.current = Boolean(payload.isPlaying);
+  const nextIsPlaying = Boolean(payload.isPlaying);
+  refs.prevIsPlayingRef.current = nextIsPlaying;
 
   const dur = targetTrack?.duration && targetTrack.duration > 0 ? targetTrack.duration : useAudioStore.getState().duration || 1;
   useAudioStore.getState().setDuration(dur);
@@ -158,8 +167,9 @@ export function applyNativeQueueChanged(
 
   usePlayerStore.setState({
     ...(targetIndex >= 0 && targetIndex < queue.length ? { currentIndex: targetIndex } : {}),
-    isPlaying: Boolean(payload.isPlaying),
-    initialPosition: posSec > 0 ? Math.round(posSec * 1000) : 0,
+    isPlaying: nextIsPlaying,
+    initialPosition: 0,
+    ...(nextIsPlaying && pStore.playActionId === 0 ? { playActionId: pStore.playActionId + 1 } : {}),
   });
 }
 
@@ -178,7 +188,11 @@ export function applyNativePlaybackStateChanged(
 
   if (typeof payload.isPlaying === 'boolean') {
     refs.prevIsPlayingRef.current = payload.isPlaying;
-    usePlayerStore.setState({ isPlaying: payload.isPlaying });
+    const pStore = usePlayerStore.getState();
+    usePlayerStore.setState({
+      isPlaying: payload.isPlaying,
+      ...(payload.isPlaying && pStore.playActionId === 0 ? { playActionId: pStore.playActionId + 1 } : {}),
+    });
   }
 
   if (typeof payload.positionSec === 'number' && isFinite(payload.positionSec) && payload.positionSec >= 0) {
@@ -433,6 +447,7 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
         prevIsPlayingRef,
         latestTrackIdRef,
         latestPositionRef,
+        restoredLocalStorageTrackIdRef,
         engine: engineRef.current,
       });
     }).then((unlisten) => {
@@ -784,6 +799,9 @@ export function useAudioEngine(audioRefs: [React.RefObject<HTMLAudioElement | nu
 
   useEffect(() => {
     const { vol, multiplier, isMobile } = getScaledVolume();
+    if ((engineRef.current as any)?.consumeNativeVolumeHandled?.(vol)) {
+      return;
+    }
     engineRef.current.setVolume(vol, isMobile);
     engineRef.current.setVolumeMultiplier(multiplier);
   }, [getScaledVolume, volume, mobileVolume, volumeMultiplier, audioBackend]);

@@ -232,6 +232,7 @@ pub struct ConnectWsManager {
     transition_settings: Arc<Mutex<NativeAudioTransitionSettings>>,
     sleep_timer: Arc<Mutex<NativeSleepTimer>>,
     retry_state: Arc<Mutex<PrematureEofRetryState>>,
+    load_token: Arc<AtomicU64>,
 }
 
 impl Default for ConnectWsManager {
@@ -261,6 +262,7 @@ impl ConnectWsManager {
             transition_settings: Arc::new(Mutex::new(NativeAudioTransitionSettings::default())),
             sleep_timer: Arc::new(Mutex::new(NativeSleepTimer::default())),
             retry_state: Arc::new(Mutex::new(PrematureEofRetryState::default())),
+            load_token: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -693,11 +695,47 @@ fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_pl
     }
 }
 
+pub fn cancel_pending_native_loads(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<ConnectWsManager>() {
+        manager.load_token.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+pub fn reset_retry_state(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<ConnectWsManager>() {
+        reset_retry_state_guard(&manager.retry_state);
+    }
+}
+
+fn reset_retry_state_guard(retry_state: &Arc<Mutex<PrematureEofRetryState>>) {
+    if let Ok(mut retry) = retry_state.lock() {
+        *retry = PrematureEofRetryState::default();
+    }
+}
+
+pub fn should_abort_native_load(
+    load_token: &AtomicU64,
+    my_token: u64,
+    expected_generation: Option<u64>,
+    current_generation: u64,
+) -> bool {
+    if load_token.load(Ordering::Acquire) != my_token {
+        return true;
+    }
+    if let Some(exp) = expected_generation {
+        if current_generation != exp {
+            return true;
+        }
+    }
+    false
+}
+
 fn load_queue_index_async(
     app: AppHandle,
     queue_arc: Arc<Mutex<NativeQueueState>>,
     is_active_device: Arc<AtomicBool>,
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
+    load_token: Arc<AtomicU64>,
     next_index: usize,
 ) {
     load_queue_index_with_transition(
@@ -705,7 +743,9 @@ fn load_queue_index_async(
         queue_arc,
         is_active_device,
         active_config,
+        load_token,
         next_index,
+        None,
         None,
     );
 }
@@ -715,8 +755,10 @@ fn load_queue_index_with_transition(
     queue_arc: Arc<Mutex<NativeQueueState>>,
     is_active_device: Arc<AtomicBool>,
     active_config: Arc<Mutex<Option<ConnectWsConfig>>>,
+    load_token: Arc<AtomicU64>,
     next_index: usize,
     crossfade_opts: Option<(f64, String, Option<f32>, Option<f32>)>,
+    expected_generation: Option<u64>,
 ) {
     let (item, queue_snapshot) = {
         let Ok(mut guard) = queue_arc.lock() else {
@@ -730,10 +772,10 @@ fn load_queue_index_with_transition(
         (guard.items[next_index].clone(), guard.clone())
     };
 
+    let my_token = load_token.fetch_add(1, Ordering::SeqCst) + 1;
+
     if let Some(manager) = app.try_state::<ConnectWsManager>() {
-        if let Ok(mut retry) = manager.retry_state.lock() {
-            *retry = PrematureEofRetryState::default();
-        }
+        reset_retry_state_guard(&manager.retry_state);
     }
 
     let payload = NativeQueueChangedPayload {
@@ -751,6 +793,17 @@ fn load_queue_index_with_transition(
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 audio_service.start_ticker_if_needed(app.clone());
                 let player = audio_service.player();
+                let current_gen = player.get_state().generation;
+                if should_abort_native_load(&load_token, my_token, expected_generation, current_gen)
+                {
+                    log::debug!(
+                        "[ConnectWS] Aborting stale native load (token={}, current_gen={}, expected_gen={:?})",
+                        my_token,
+                        current_gen,
+                        expected_generation
+                    );
+                    return;
+                }
                 let res = if let Some((dur, curve, tx, ty)) = crossfade_opts {
                     player.crossfade(&item.stream_url, dur, Some(curve.as_str()), tx, ty)
                 } else {
@@ -835,6 +888,7 @@ pub fn trigger_native_crossfade_advance(
     curve: String,
     tension_x: Option<f32>,
     tension_y: Option<f32>,
+    expected_generation: Option<u64>,
 ) {
     let Some(manager) = app.try_state::<ConnectWsManager>() else {
         return;
@@ -844,8 +898,10 @@ pub fn trigger_native_crossfade_advance(
         Arc::clone(&manager.queue),
         Arc::clone(&manager.is_active_device),
         Arc::clone(&manager.active_config),
+        Arc::clone(&manager.load_token),
         next_index,
         Some((duration_secs, curve, tension_x, tension_y)),
+        expected_generation,
     );
 }
 
@@ -1027,32 +1083,47 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
     };
 
     if track_end_timer_triggered {
-        let current_item = manager
+        let (current_item, queue_snapshot) = manager
             .queue
             .lock()
             .ok()
-            .and_then(|g| {
-                if g.current_index >= 0 {
+            .map(|g| {
+                let item = if g.current_index >= 0 {
                     g.items.get(g.current_index as usize).cloned()
                 } else {
                     None
-                }
-            });
-        let pos = app
+                };
+                (item, g.clone())
+            })
+            .unwrap_or_else(|| (None, NativeQueueState::default()));
+        let (pos, vol) = app
             .try_state::<AudioService>()
-            .map(|s| s.player().get_state().current_time)
-            .unwrap_or(0.0);
+            .map(|s| {
+                let st = s.player().get_state();
+                (st.current_time, st.volume)
+            })
+            .unwrap_or((0.0, 1.0));
         if let Some(ref item) = current_item {
             update_media_controls_for_item(app, item, false, pos);
         }
+        let track_id = current_item.as_ref().map(|i| i.id.clone());
         let _ = app.emit(
             "native-playback-state-changed",
             NativePlaybackStateChangedPayload {
                 is_playing: false,
                 position_sec: pos,
-                track_id: current_item.as_ref().map(|i| i.id.clone()),
+                track_id: track_id.clone(),
                 error: None,
             },
+        );
+        spawn_background_playback_state_sync(
+            &manager.is_active_device,
+            &manager.active_config,
+            queue_snapshot,
+            track_id,
+            false,
+            pos,
+            vol,
         );
         let _ = app.emit("native-sleep-timer-ended", serde_json::json!({}));
         return true;
@@ -1208,6 +1279,7 @@ pub fn handle_native_track_ended(app: &AppHandle) -> bool {
             Arc::clone(&manager.queue),
             Arc::clone(&manager.is_active_device),
             Arc::clone(&manager.active_config),
+            Arc::clone(&manager.load_token),
             idx,
         );
         true
@@ -1350,6 +1422,7 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
                 Arc::clone(&manager.queue),
                 Arc::clone(&manager.is_active_device),
                 Arc::clone(&manager.active_config),
+                Arc::clone(&manager.load_token),
                 idx,
             );
             true
@@ -1465,6 +1538,7 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
             true
         }
         NativeMediaActionPlan::Pause => {
+            manager.load_token.fetch_add(1, Ordering::SeqCst);
             let Some(audio_service) = app.try_state::<AudioService>() else {
                 return false;
             };
@@ -1495,6 +1569,7 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
             true
         }
         NativeMediaActionPlan::Stop => {
+            manager.load_token.fetch_add(1, Ordering::SeqCst);
             let Some(audio_service) = app.try_state::<AudioService>() else {
                 return false;
             };
@@ -1623,7 +1698,7 @@ fn should_execute_remote_command(is_active_device: bool, data: &serde_json::Valu
     }
     matches!(
         extract_command_type(data).as_deref(),
-        Some("play" | "pause" | "toggle" | "toggleplay" | "seek" | "volume" | "next" | "prev" | "previous")
+        Some("play" | "pause" | "toggle" | "toggleplay" | "seek" | "volume" | "setvolume" | "next" | "prev" | "previous")
     )
 }
 
@@ -1707,6 +1782,7 @@ fn execute_remote_command(
             true
         }
         "pause" => {
+            cancel_pending_native_loads(app);
             if let Some(audio_service) = app.try_state::<AudioService>() {
                 let player = audio_service.player();
                 let app_c = app.clone();
@@ -1758,7 +1834,7 @@ fn execute_remote_command(
             }
             true
         }
-        "volume" => {
+        "volume" | "setvolume" => {
             if let Some(vol) = extract_f64_param(data, &["volume", "level"]) {
                 if vol.is_finite() {
                     let linear = (vol as f32).clamp(0.0, 1.0);
@@ -1794,13 +1870,16 @@ fn execute_remote_command(
                 )
             };
             if let Some(idx) = next_idx {
-                load_queue_index_async(
-                    app.clone(),
-                    Arc::clone(queue_arc),
-                    Arc::clone(is_active_device),
-                    Arc::clone(active_config),
-                    idx,
-                );
+                if let Some(manager) = app.try_state::<ConnectWsManager>() {
+                    load_queue_index_async(
+                        app.clone(),
+                        Arc::clone(queue_arc),
+                        Arc::clone(is_active_device),
+                        Arc::clone(active_config),
+                        Arc::clone(&manager.load_token),
+                        idx,
+                    );
+                }
             }
             true
         }
@@ -1812,13 +1891,16 @@ fn execute_remote_command(
                 compute_prev_available_index(&guard.items, guard.current_index, &guard.repeat_mode)
             };
             if let Some(idx) = prev_idx {
-                load_queue_index_async(
-                    app.clone(),
-                    Arc::clone(queue_arc),
-                    Arc::clone(is_active_device),
-                    Arc::clone(active_config),
-                    idx,
-                );
+                if let Some(manager) = app.try_state::<ConnectWsManager>() {
+                    load_queue_index_async(
+                        app.clone(),
+                        Arc::clone(queue_arc),
+                        Arc::clone(is_active_device),
+                        Arc::clone(active_config),
+                        Arc::clone(&manager.load_token),
+                        idx,
+                    );
+                }
             }
             true
         }
@@ -2808,5 +2890,46 @@ mod tests {
             plan_native_media_action(&queue, "unknown", None),
             NativeMediaActionPlan::Unhandled
         );
+    }
+
+    #[test]
+    fn test_setvolume_remote_command_accepted() {
+        let cmd = serde_json::json!({ "type": "setVolume", "volume": 0.5 });
+        assert_eq!(extract_command_type(&cmd).as_deref(), Some("setvolume"));
+        assert!(!should_execute_remote_command(false, &cmd));
+        assert!(should_execute_remote_command(true, &cmd));
+
+        let vol_cmd = serde_json::json!({ "type": "volume", "level": 0.75 });
+        assert!(should_execute_remote_command(true, &vol_cmd));
+    }
+
+    #[test]
+    fn test_should_abort_native_load_token_and_generation() {
+        let token = AtomicU64::new(5);
+        assert!(!should_abort_native_load(&token, 5, Some(10), 10));
+        assert!(!should_abort_native_load(&token, 5, None, 99));
+
+        // Token changed -> abort
+        token.store(6, Ordering::Release);
+        assert!(should_abort_native_load(&token, 5, Some(10), 10));
+        assert!(should_abort_native_load(&token, 5, None, 10));
+
+        // Token matches, generation mismatch -> abort
+        assert!(should_abort_native_load(&token, 6, Some(10), 11));
+        assert!(!should_abort_native_load(&token, 6, Some(11), 11));
+    }
+
+    #[test]
+    fn test_reset_retry_state_guard_clears_attempts() {
+        let retry = Arc::new(Mutex::new(PrematureEofRetryState {
+            track_url: "https://example.com/song.mp3".to_string(),
+            attempts: 3,
+            retry_pending: true,
+        }));
+        reset_retry_state_guard(&retry);
+        let guard = retry.lock().unwrap();
+        assert_eq!(guard.track_url, "");
+        assert_eq!(guard.attempts, 0);
+        assert!(!guard.retry_pending);
     }
 }

@@ -307,7 +307,13 @@ export function handleRemoteCommand(
       }
       case 'setVolume':
         if (typeof command.payload === 'number') {
-          store.setVolume(command.payload);
+          if (isNativeHandled) {
+            const clamped = Math.max(0, Math.min(1, command.payload));
+            (getAudioEngine() as any)?.markNativeVolumeHandled?.(clamped);
+            usePlayerStore.setState({ volume: clamped });
+          } else {
+            store.setVolume(command.payload);
+          }
         }
         break;
       case 'shuffle': {

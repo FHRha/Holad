@@ -1160,6 +1160,29 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_local_path_decodes_file_uri_reserved_chars() {
+        #[cfg(target_os = "windows")]
+        let expected = Some("C:/Music/100% #1 Track?.mp3".to_string());
+        #[cfg(not(target_os = "windows"))]
+        let expected = Some("/C:/Music/100% #1 Track?.mp3".to_string());
+
+        assert_eq!(
+            resolve_local_path("file:///C:/Music/100%25%20%231%20Track%3F.mp3"),
+            expected
+        );
+
+        // Single-pass decode must not double-decode %2523 into #
+        #[cfg(target_os = "windows")]
+        let expected_no_double = Some("C:/Music/%23.mp3".to_string());
+        #[cfg(not(target_os = "windows"))]
+        let expected_no_double = Some("/C:/Music/%23.mp3".to_string());
+        assert_eq!(
+            resolve_local_path("file:///C:/Music/%2523.mp3"),
+            expected_no_double
+        );
+    }
+
+    #[test]
     fn test_stream_cache_3_track_ram_eviction_and_disk_spill() {
         let temp_dir = std::env::temp_dir().join(format!(
             "holad_stream_cache_test_{}",

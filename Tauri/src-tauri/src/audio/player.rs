@@ -996,9 +996,13 @@ impl AudioPlayer {
                     let (out_gain, in_gain) =
                         calculate_crossfade_gains(progress, &curve_type, tension_x, tension_y);
 
-                    fade_new.set_volume(in_gain * target_vol);
+                    let current_target = meta_arc
+                        .lock()
+                        .map(|m| m.volume * m.duck_factor)
+                        .unwrap_or(target_vol);
+                    fade_new.set_volume(in_gain * current_target);
                     if let Some(ref old) = old_player_opt {
-                        old.set_volume(out_gain * target_vol);
+                        old.set_volume(out_gain * current_target);
                     }
                 }
 
@@ -1006,7 +1010,11 @@ impl AudioPlayer {
                     handle_cancel();
                     return;
                 }
-                fade_new.set_volume(target_vol);
+                let current_target = meta_arc
+                    .lock()
+                    .map(|m| m.volume * m.duck_factor)
+                    .unwrap_or(target_vol);
+                fade_new.set_volume(current_target);
                 if let Some(ref old) = old_player_opt {
                     old.stop();
                 }

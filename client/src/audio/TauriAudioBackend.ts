@@ -3,7 +3,6 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { AudioEngineSettings, AudioState, IAudioDeck, IAudioEngine, IWebAudioPipeline, PlayTrackOptions } from './types';
 import { usePlayerStore } from '../store/playerStore';
 import { useAudioStore } from '../store/audioStore';
-import { useSettingsStore } from '../store/settingsStore';
 
 export interface NativeAudioState {
     status: 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
@@ -38,6 +37,7 @@ export class TauriAudioBackend implements IAudioEngine {
     private duration: number = 0;
     private volume: number = 1.0;
     private volumeMultiplier: number = 1.0;
+    private pendingNativeVolume: number | null = null;
     private activeTrackId: string | null = null;
     private activeTrackUrl: string | null = null;
     private bufferedPercent: number = 100;
@@ -525,6 +525,21 @@ export class TauriAudioBackend implements IAudioEngine {
         return Math.pow(this.volume, 2) * this.volumeMultiplier;
     }
 
+    public markNativeVolumeHandled(volume: number): void {
+        const safeVol = typeof volume === 'number' && !isNaN(volume) && Number.isFinite(volume) ? volume : 1.0;
+        this.volume = Math.max(0, Math.min(1, safeVol));
+        this.pendingNativeVolume = this.volume;
+    }
+
+    public consumeNativeVolumeHandled(volume: number): boolean {
+        if (this.pendingNativeVolume === null) return false;
+        const safeVol = typeof volume === 'number' && !isNaN(volume) && Number.isFinite(volume) ? volume : 1.0;
+        const clamped = Math.max(0, Math.min(1, safeVol));
+        const matched = Math.abs(clamped - this.pendingNativeVolume) < 1e-6;
+        this.pendingNativeVolume = null;
+        return matched;
+    }
+
     public setVolume(volume: number, _isMobile: boolean = false): void {
         const safeVol = typeof volume === 'number' && !isNaN(volume) && Number.isFinite(volume) ? volume : 1.0;
         this.volume = Math.max(0, Math.min(1, safeVol));
@@ -577,16 +592,6 @@ export class TauriAudioBackend implements IAudioEngine {
         }
     }
 
-    private isNetworkPreloadAllowed(): boolean {
-        const sStore = useSettingsStore.getState();
-        if (sStore.preloadMode === 'disabled') return false;
-        if (sStore.preloadMode === 'wifi_only' && typeof navigator !== 'undefined' && (navigator as any).connection) {
-            const conn = (navigator as any).connection;
-            if (conn.type === 'cellular' || ['slow-2g', '2g', '3g', '4g'].includes(conn.effectiveType) || conn.saveData) return false;
-        }
-        return true;
-    }
-
     public updateSettings(settings: Partial<AudioEngineSettings>): void {
         this.settings = { ...this.settings, ...settings };
         if (this.settings.isGaplessEnabled) {
@@ -610,30 +615,6 @@ export class TauriAudioBackend implements IAudioEngine {
             }).catch((e) => {
                 console.warn('[TauriAudioBackend] audio_set_compressor error:', e);
             });
-        }
-
-        const hasTransitionUpdate =
-            settings.isCrossfadeEnabled !== undefined ||
-            settings.crossfadeDuration !== undefined ||
-            settings.crossfadeCurve !== undefined ||
-            settings.crossfadeTension !== undefined ||
-            settings.isGaplessEnabled !== undefined ||
-            settings.preloadNextTrack !== undefined ||
-            settings.preloadLookaheadSeconds !== undefined;
-
-        if (hasTransitionUpdate) {
-            invoke('audio_set_transition_settings', {
-                crossfadeEnabled: Boolean(this.settings.isCrossfadeEnabled && !this.settings.isGaplessEnabled),
-                crossfadeDurationSecs: this.settings.crossfadeDuration || 0,
-                crossfadeCurve: this.settings.crossfadeCurve || 'equalPower',
-                crossfadeTensionX: this.settings.crossfadeTension?.x,
-                crossfadeTensionY: this.settings.crossfadeTension?.y,
-                gaplessEnabled: Boolean(this.settings.isGaplessEnabled),
-                preloadEnabled: Boolean(this.settings.preloadNextTrack || this.settings.isGaplessEnabled),
-                preloadLookaheadSecs: this.settings.preloadLookaheadSeconds ?? 15,
-                networkPreloadAllowed: this.isNetworkPreloadAllowed(),
-                volumeMultiplier: this.volumeMultiplier,
-            }).catch(() => {});
         }
     }
 
