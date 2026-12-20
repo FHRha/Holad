@@ -69,6 +69,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     companion object {
         private const val TAG = "MediaSessionPlugin"
+        private const val DEVICE_CHANGE_DEBOUNCE_MS = 300L
 
         var instance: MediaSessionPlugin? = null
             private set
@@ -112,6 +113,9 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
 
     @Volatile
     private var isAppActive: Boolean = true
+
+    @Volatile
+    private var lastNativeDeviceChangeTimeMs: Long = 0L
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -328,7 +332,9 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
                 when (action) {
                     AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                         Log.i(TAG, "ACTION_AUDIO_BECOMING_NOISY received in plugin")
-                        triggerEmergencyPause("audio_becoming_noisy")
+                        if (wasHeadphones || MediaService.isPlaybackActive) {
+                            triggerEmergencyPause("audio_becoming_noisy")
+                        }
                         handleDeviceStateChange("audio_becoming_noisy")
                     }
                     BluetoothDevice.ACTION_ACL_CONNECTED,
@@ -444,6 +450,20 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
         }
     }
 
+    private fun notifyNativeAudioDeviceChanged(reason: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastNativeDeviceChangeTimeMs < DEVICE_CHANGE_DEBOUNCE_MS) {
+            return
+        }
+        lastNativeDeviceChangeTimeMs = now
+        try {
+            nativeOnAudioDeviceChanged(reason)
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (e: Exception) {
+            Log.w(TAG, "nativeOnAudioDeviceChanged failed for reason=$reason", e)
+        }
+    }
+
     private fun handleDeviceStateChange(triggerReason: String) {
         runOnDeviceExecutor {
             val currentDevice = getOutputDeviceJs()
@@ -451,6 +471,7 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
             val prevHeadphones = wasHeadphones
             wasHeadphones = isNowHeadphones
             MediaService.isHeadphonesActive = isNowHeadphones
+            notifyNativeAudioDeviceChanged(triggerReason)
 
             mainHandler.post {
                 if (prevHeadphones && !isNowHeadphones) {
@@ -721,6 +742,8 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
     // --- MediaService.MediaActionListener ---
 
     private external fun nativeOnMediaAction(action: String, seekTimeSec: Double): Boolean
+
+    private external fun nativeOnAudioDeviceChanged(reason: String)
 
     override fun onMediaAction(action: String, extras: Long?) {
         Log.i(TAG, "onMediaAction received: action=$action, extras=$extras")

@@ -4,7 +4,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 use symphonia::core::io::MediaSource;
@@ -18,6 +18,18 @@ pub const MAX_STREAM_RAM_BYTES: usize = 150 * 1024 * 1024;
 
 const STARTUP_BUFFER_BYTES: usize = 64 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
+const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+const SEEK_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Builds a `ureq::Agent` with connect and read timeouts and no total request timeout,
+/// so long audio streams and large downloads do not abort mid-transfer.
+pub fn build_http_agent(connect_timeout: Duration, read_timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(connect_timeout)
+        .timeout_read(read_timeout)
+        .build()
+}
 
 struct StreamBuffer {
     data: Vec<u8>,
@@ -32,11 +44,28 @@ struct StreamShared {
     cancel: Arc<AtomicBool>,
 }
 
+impl StreamShared {
+    fn wait_until<'a>(
+        &self,
+        guard: std::sync::MutexGuard<'a, StreamBuffer>,
+        deadline: Instant,
+    ) -> (std::sync::MutexGuard<'a, StreamBuffer>, bool) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return (guard, true);
+        }
+        let (guard, res) = self.condvar.wait_timeout(guard, remaining).unwrap();
+        (guard, res.timed_out())
+    }
+}
+
 /// Progressive HTTP stream supporting concurrent reading and seeking while
 /// downloading in background 64 KB chunks.
 pub struct ProgressiveMediaStream {
     shared: Arc<StreamShared>,
     pos: u64,
+    read_timeout: Duration,
+    seek_timeout: Duration,
 }
 
 impl ProgressiveMediaStream {
@@ -69,14 +98,22 @@ impl ProgressiveMediaStream {
             })
             .map_err(|e| format!("Failed to spawn HTTP stream thread: {}", e))?;
 
-        // Wait only until startup threshold (64 KB) or stream completion/error
+        // Wait only until startup threshold (64 KB), stream completion/error, or timeout
         let mut buf = shared.buf.lock().unwrap();
+        let deadline = Instant::now() + STARTUP_WAIT_TIMEOUT;
         while buf.data.len() < STARTUP_BUFFER_BYTES
             && !buf.finished
             && buf.error.is_none()
             && !shared.cancel.load(Ordering::Relaxed)
         {
-            buf = shared.condvar.wait(buf).unwrap();
+            let (next_buf, timed_out) = shared.wait_until(buf, deadline);
+            buf = next_buf;
+            if timed_out && buf.data.is_empty() && !buf.finished && buf.error.is_none() {
+                return Err("Timed out waiting for initial audio stream data".to_string());
+            }
+            if timed_out {
+                break;
+            }
         }
 
         if let Some(ref err) = buf.error {
@@ -90,7 +127,12 @@ impl ProgressiveMediaStream {
         }
 
         drop(buf);
-        Ok(Self { shared, pos: 0 })
+        Ok(Self {
+            shared,
+            pos: 0,
+            read_timeout: READ_WAIT_TIMEOUT,
+            seek_timeout: SEEK_WAIT_TIMEOUT,
+        })
     }
 
     fn download_loop(
@@ -99,7 +141,8 @@ impl ProgressiveMediaStream {
         meta_arc: Arc<Mutex<PlaybackMetadata>>,
         generation: u64,
     ) {
-        let resp = match ureq::get(url).timeout(Duration::from_secs(30)).call() {
+        let agent = build_http_agent(Duration::from_secs(10), Duration::from_secs(30));
+        let resp = match agent.get(url).call() {
             Ok(r) => r,
             Err(e) => {
                 let mut buf = shared.buf.lock().unwrap();
@@ -242,6 +285,8 @@ impl ProgressiveMediaStream {
         Self {
             shared: Arc::clone(&self.shared),
             pos: 0,
+            read_timeout: self.read_timeout,
+            seek_timeout: self.seek_timeout,
         }
     }
 
@@ -283,19 +328,25 @@ impl ProgressiveMediaStream {
         }
     }
 
-    pub fn write_to_file(&self, path: &Path) -> io::Result<()> {
-        let data = {
-            let buf = self.shared.buf.lock().unwrap();
-            buf.data.clone()
-        };
-        let mut file = File::create(path)?;
-        file.write_all(&data)?;
-        file.flush()?;
-        Ok(())
+    #[cfg(test)]
+    fn from_bytes_for_test(data: Vec<u8>, total_len: Option<u64>, finished: bool) -> Self {
+        Self::from_bytes_for_test_with_timeouts(
+            data,
+            total_len,
+            finished,
+            READ_WAIT_TIMEOUT,
+            SEEK_WAIT_TIMEOUT,
+        )
     }
 
     #[cfg(test)]
-    fn from_bytes_for_test(data: Vec<u8>, total_len: Option<u64>, finished: bool) -> Self {
+    fn from_bytes_for_test_with_timeouts(
+        data: Vec<u8>,
+        total_len: Option<u64>,
+        finished: bool,
+        read_timeout: Duration,
+        seek_timeout: Duration,
+    ) -> Self {
         Self {
             shared: Arc::new(StreamShared {
                 buf: Mutex::new(StreamBuffer {
@@ -308,6 +359,8 @@ impl ProgressiveMediaStream {
                 cancel: Arc::new(AtomicBool::new(false)),
             }),
             pos: 0,
+            read_timeout,
+            seek_timeout,
         }
     }
 }
@@ -319,6 +372,7 @@ impl Read for ProgressiveMediaStream {
         }
 
         let mut buf = self.shared.buf.lock().unwrap();
+        let deadline = Instant::now() + self.read_timeout;
         while (self.pos as usize) >= buf.data.len() {
             if let Some(ref err) = buf.error {
                 if buf.finished {
@@ -334,7 +388,14 @@ impl Read for ProgressiveMediaStream {
                     "Stream cancelled",
                 ));
             }
-            buf = self.shared.condvar.wait(buf).unwrap();
+            let (next_buf, timed_out) = self.shared.wait_until(buf, deadline);
+            buf = next_buf;
+            if timed_out && (self.pos as usize) >= buf.data.len() && !buf.finished {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Timed out waiting for audio stream data",
+                ));
+            }
         }
 
         let start = self.pos as usize;
@@ -376,12 +437,20 @@ impl Seek for ProgressiveMediaStream {
 
         let target_u64 = target as u64;
 
-        // Forward seek beyond currently downloaded bytes: wait on Condvar
+        // Forward seek beyond currently downloaded bytes: wait on Condvar with bounded timeout
+        let deadline = Instant::now() + self.seek_timeout;
         while (target_u64 as usize) > buf.data.len()
             && !buf.finished
             && !self.shared.cancel.load(Ordering::Acquire)
         {
-            buf = self.shared.condvar.wait(buf).unwrap();
+            let (next_buf, timed_out) = self.shared.wait_until(buf, deadline);
+            buf = next_buf;
+            if timed_out && (target_u64 as usize) > buf.data.len() && !buf.finished {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Timed out waiting for forward seek data",
+                ));
+            }
         }
 
         if let Some(ref err) = buf.error {
@@ -454,24 +523,6 @@ fn allowed_local_media_dirs() -> Vec<PathBuf> {
             let base = PathBuf::from(profile);
             dirs.push(base.join("Downloads"));
             dirs.push(base.join("Music").join("Holad"));
-        }
-
-        #[cfg(target_os = "android")]
-        {
-            for root in [
-                "/storage/emulated/0",
-                "/sdcard",
-                "/data/user/0",
-                "/data/data",
-            ] {
-                let base = PathBuf::from(root);
-                dirs.push(base.join("Music").join("Holad"));
-                dirs.push(base.join("Download").join("Holad"));
-                dirs.push(base.join("Android").join("data").join("com.holad.app").join("files"));
-                dirs.push(base.join("Android").join("data").join("com.holad.app.debug").join("files"));
-                dirs.push(base.join("com.holad.app").join("files"));
-                dirs.push(base.join("com.holad.app.debug").join("files"));
-            }
         }
     }
 
@@ -1310,5 +1361,37 @@ mod tests {
 
         let no_query = "https://music.example.com/track.mp3";
         assert_eq!(redact_url_credentials(no_query), no_query);
+    }
+
+    #[test]
+    fn test_progressive_stream_forward_seek_times_out() {
+        let mut stream = ProgressiveMediaStream::from_bytes_for_test_with_timeouts(
+            vec![1, 2, 3, 4],
+            Some(1024),
+            false,
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        );
+        let err = stream.seek(SeekFrom::Start(512)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn test_progressive_stream_read_times_out() {
+        let mut stream = ProgressiveMediaStream::from_bytes_for_test_with_timeouts(
+            vec![],
+            Some(1024),
+            false,
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        );
+        let mut out = [0u8; 16];
+        let err = stream.read(&mut out).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn test_build_http_agent_constructs() {
+        let _agent = build_http_agent(Duration::from_secs(10), Duration::from_secs(30));
     }
 }

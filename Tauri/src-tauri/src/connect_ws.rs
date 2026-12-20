@@ -233,6 +233,7 @@ pub struct ConnectWsManager {
     sleep_timer: Arc<Mutex<NativeSleepTimer>>,
     retry_state: Arc<Mutex<PrematureEofRetryState>>,
     load_token: Arc<AtomicU64>,
+    seek_seq: Arc<AtomicU64>,
 }
 
 impl Default for ConnectWsManager {
@@ -263,6 +264,7 @@ impl ConnectWsManager {
             sleep_timer: Arc::new(Mutex::new(NativeSleepTimer::default())),
             retry_state: Arc::new(Mutex::new(PrematureEofRetryState::default())),
             load_token: Arc::new(AtomicU64::new(0)),
+            seek_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -668,6 +670,56 @@ fn update_android_media_service(
     }
 }
 
+#[cfg(target_os = "android")]
+fn set_android_connect_active(active: bool) {
+    let ctx = ndk_context::android_context();
+    let vm_ptr = ctx.vm();
+    let ctx_ptr = ctx.context();
+    if vm_ptr.is_null() || ctx_ptr.is_null() {
+        return;
+    }
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return;
+    };
+
+    let result: Result<(), jni::errors::Error> = (|| {
+        let context_obj = std::mem::ManuallyDrop::new(unsafe {
+            jni::objects::JObject::from_raw(ctx_ptr as jni::sys::jobject)
+        });
+        let class_loader = env
+            .call_method(&*context_obj, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let class_name = env.new_string("com.holad.app.MediaService")?;
+        let service_cls_obj = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[jni::objects::JValue::Object(&class_name)],
+            )?
+            .l()?;
+        let service_cls: jni::objects::JClass = service_cls_obj.into();
+
+        env.call_static_method(
+            service_cls,
+            "setConnectActive",
+            "(Z)V",
+            &[jni::objects::JValue::Bool(if active { 1 } else { 0 })],
+        )?;
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        log::warn!("[ConnectWS] set_android_connect_active({}) failed: {}", active, e);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+}
+
 fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_playing: bool, position_sec: f64) {
     if let Some(media) = app.try_state::<DesktopMediaService>() {
         let _ = media.set_metadata(
@@ -728,6 +780,56 @@ pub fn should_abort_native_load(
         }
     }
     false
+}
+
+pub fn should_abort_seek(seq: &AtomicU64, my_seq: u64) -> bool {
+    seq.load(Ordering::Acquire) != my_seq
+}
+
+fn build_native_seek_payload(
+    current_item: Option<&NativeQueueItem>,
+    state: &crate::audio::player::AudioState,
+    error: Option<String>,
+) -> NativePlaybackStateChangedPayload {
+    NativePlaybackStateChangedPayload {
+        is_playing: state.is_playing,
+        position_sec: state.current_time,
+        track_id: current_item.map(|i| i.id.clone()),
+        error,
+    }
+}
+
+fn run_native_seek_with_error_reporting(
+    app: &AppHandle,
+    player: &crate::audio::player::AudioPlayer,
+    current_item: Option<&NativeQueueItem>,
+    pos: f64,
+    sync_ctx: Option<(&Arc<AtomicBool>, &Arc<Mutex<Option<ConnectWsConfig>>>, NativeQueueState)>,
+) {
+    let (state, error) = match player.seek(pos) {
+        Ok(st) => (st, None),
+        Err(e) => {
+            log::warn!("[ConnectWS] Native seek to {:.3}s failed: {}", pos, e);
+            (player.get_state(), Some(e))
+        }
+    };
+    if let Some(item) = current_item {
+        update_media_controls_for_item(app, item, state.is_playing, state.current_time);
+    }
+    let payload = build_native_seek_payload(current_item, &state, error);
+    let track_id = payload.track_id.clone();
+    let _ = app.emit("native-playback-state-changed", payload);
+    if let Some((is_active, active_cfg, q_snap)) = sync_ctx {
+        spawn_background_playback_state_sync(
+            is_active,
+            active_cfg,
+            q_snap,
+            track_id,
+            state.is_playing,
+            state.current_time,
+            state.volume,
+        );
+    }
 }
 
 fn load_queue_index_async(
@@ -1614,24 +1716,12 @@ pub fn handle_native_media_action(action: &str, seek_time_sec: Option<f64>) -> b
             true
         }
         NativeMediaActionPlan::Seek(sec) => {
+            manager.seek_seq.fetch_add(1, Ordering::SeqCst);
             let Some(audio_service) = app.try_state::<AudioService>() else {
                 return false;
             };
             let player = audio_service.player();
-            let state = player.seek(sec).unwrap_or_else(|_| player.get_state());
-            if let Some(ref item) = current_item {
-                update_media_controls_for_item(&app, item, state.is_playing, state.current_time);
-            }
-            let track_id = current_item.as_ref().map(|i| i.id.clone());
-            let _ = app.emit(
-                "native-playback-state-changed",
-                NativePlaybackStateChangedPayload {
-                    is_playing: state.is_playing,
-                    position_sec: state.current_time,
-                    track_id,
-                    error: None,
-                },
-            );
+            run_native_seek_with_error_reporting(&app, &player, current_item.as_ref(), sec, None);
             true
         }
     }
@@ -1662,6 +1752,52 @@ pub extern "C" fn Java_com_holad_app_MediaSessionPlugin_nativeOnMediaAction(
     } else {
         0
     }
+}
+
+#[cfg(target_os = "android")]
+const AUDIO_DEVICE_CHANGE_DEBOUNCE_MS: u64 = 300;
+#[cfg(target_os = "android")]
+static LAST_AUDIO_DEVICE_CHANGE_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn Java_com_holad_app_MediaSessionPlugin_nativeOnAudioDeviceChanged(
+    mut env: jni::JNIEnv,
+    _this: jni::objects::JObject,
+    reason: jni::objects::JString,
+) {
+    let now_ms = current_epoch_ms();
+    let prev_ms = LAST_AUDIO_DEVICE_CHANGE_MS.load(Ordering::Acquire);
+    if now_ms.saturating_sub(prev_ms) < AUDIO_DEVICE_CHANGE_DEBOUNCE_MS {
+        return;
+    }
+    if LAST_AUDIO_DEVICE_CHANGE_MS
+        .compare_exchange(prev_ms, now_ms, Ordering::SeqCst, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let reason_str: String = env
+        .get_string(&reason)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    let Some(app) = GLOBAL_APP_HANDLE.get().cloned() else {
+        return;
+    };
+
+    log::info!(
+        "[ConnectWS] JNI nativeOnAudioDeviceChanged (reason={}); scheduling device recovery",
+        reason_str
+    );
+    let _ = std::thread::Builder::new()
+        .name("holad-audio-device-change".to_string())
+        .spawn(move || {
+            if let Some(audio_service) = app.try_state::<AudioService>() {
+                audio_service.on_default_device_changed();
+            }
+        });
 }
 
 fn extract_command_type(data: &serde_json::Value) -> Option<String> {
@@ -1820,14 +1956,27 @@ fn execute_remote_command(
         "seek" => {
             if let Some(pos) = extract_seek_seconds(data) {
                 if pos.is_finite() && pos >= 0.0 {
-                    if let Some(audio_service) = app.try_state::<AudioService>() {
+                    if let (Some(audio_service), Some(manager)) = (
+                        app.try_state::<AudioService>(),
+                        app.try_state::<ConnectWsManager>(),
+                    ) {
+                        let seek_seq = Arc::clone(&manager.seek_seq);
+                        let my_seq = seek_seq.fetch_add(1, Ordering::SeqCst) + 1;
                         let player = audio_service.player();
                         let app_c = app.clone();
                         let is_active_c = Arc::clone(is_active_device);
                         let active_cfg_c = Arc::clone(active_config);
                         std::thread::spawn(move || {
-                            let state = player.seek(pos).unwrap_or_else(|_| player.get_state());
-                            notify_after(&app_c, &current_item, &is_active_c, &active_cfg_c, queue_snapshot, &state, None);
+                            if should_abort_seek(&seek_seq, my_seq) {
+                                return;
+                            }
+                            run_native_seek_with_error_reporting(
+                                &app_c,
+                                &player,
+                                current_item.as_ref(),
+                                pos,
+                                Some((&is_active_c, &active_cfg_c, queue_snapshot)),
+                            );
                         });
                     }
                 }
@@ -2044,6 +2193,8 @@ fn run_ws_worker(
                         "generation": my_gen,
                     }),
                 );
+                #[cfg(target_os = "android")]
+                set_android_connect_active(true);
 
                 let mut last_ping = Instant::now();
                 let mut last_pong = Instant::now();
@@ -2188,6 +2339,8 @@ fn run_ws_worker(
                 }
 
                 if auth_failed {
+                    #[cfg(target_os = "android")]
+                    set_android_connect_active(false);
                     break;
                 }
             }
@@ -2196,6 +2349,8 @@ fn run_ws_worker(
                 log::warn!("[ConnectWS] Connection failed (attempt {}): {}", attempt, err_str);
                 last_error = Some(err_str.clone());
                 if !ever_connected && attempt >= 2 {
+                    #[cfg(target_os = "android")]
+                    set_android_connect_active(false);
                     let _ = app.emit(
                         "connect-ws:status",
                         serde_json::json!({
@@ -2236,6 +2391,8 @@ fn run_ws_worker(
         }
     }
 
+    #[cfg(target_os = "android")]
+    set_android_connect_active(false);
     let _ = app.emit(
         "connect-ws:status",
         serde_json::json!({
@@ -2327,6 +2484,8 @@ pub fn connect_ws_disconnect(
     manager: State<'_, ConnectWsManager>,
 ) -> Result<(), String> {
     manager.stop_current_worker();
+    #[cfg(target_os = "android")]
+    set_android_connect_active(false);
     let generation = manager.generation.load(Ordering::SeqCst);
     let _ = app.emit(
         "connect-ws:status",
@@ -2931,5 +3090,52 @@ mod tests {
         assert_eq!(guard.track_url, "");
         assert_eq!(guard.attempts, 0);
         assert!(!guard.retry_pending);
+    }
+
+    #[test]
+    fn test_should_abort_seek_coalesces_stale_sequence() {
+        let seq = AtomicU64::new(1);
+        assert!(!should_abort_seek(&seq, 1));
+        seq.store(2, Ordering::Release);
+        assert!(should_abort_seek(&seq, 1));
+        assert!(!should_abort_seek(&seq, 2));
+    }
+
+    #[test]
+    fn test_native_seek_error_payload_preserves_error() {
+        let item = NativeQueueItem {
+            id: "track-42".to_string(),
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration: 180.0,
+            stream_url: "https://example.com/42.mp3".to_string(),
+            cover_url: None,
+            is_unavailable: false,
+        };
+        let state = crate::audio::player::AudioState {
+            status: crate::audio::player::PlaybackStatus::Playing,
+            current_time: 63.25,
+            duration: 180.0,
+            volume: 1.0,
+            is_playing: true,
+            url: Some("https://example.com/42.mp3".to_string()),
+            buffered_percent: 100.0,
+            generation: 1,
+            playback_rate: 1.0,
+            loop_enabled: false,
+            compressor_enabled: false,
+            output_device_id: None,
+        };
+        let err_payload =
+            build_native_seek_payload(Some(&item), &state, Some("seek decoder failed".to_string()));
+        assert!(err_payload.is_playing);
+        assert_eq!(err_payload.position_sec, 63.25);
+        assert_eq!(err_payload.track_id.as_deref(), Some("track-42"));
+        assert_eq!(err_payload.error.as_deref(), Some("seek decoder failed"));
+
+        let ok_payload = build_native_seek_payload(Some(&item), &state, None);
+        assert_eq!(ok_payload.position_sec, 63.25);
+        assert!(ok_payload.error.is_none());
     }
 }

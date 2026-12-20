@@ -615,10 +615,7 @@ pub fn download_file_to_path(
         .ok_or_else(|| "Destination path must include a file name".to_string())?;
     let safe_dest = canonical_parent.join(file_name);
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(30))
-        .build();
+    let agent = super::stream::build_http_agent(Duration::from_secs(30), Duration::from_secs(30));
     let resp = agent
         .get(&url)
         .call()

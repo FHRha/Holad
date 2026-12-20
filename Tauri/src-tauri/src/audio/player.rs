@@ -4,7 +4,7 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::source::SeekError;
@@ -72,6 +72,68 @@ pub(crate) struct PlaybackMetadata {
     pub(crate) is_crossfading: bool,
     pub(crate) pause_requested: bool,
 }
+
+impl PlaybackMetadata {
+    pub(crate) fn dummy(url: &str) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            url: url.to_string(),
+            duration: 0.0,
+            volume: 1.0,
+            duck_factor: 1.0,
+            playback_rate: 1.0,
+            loop_enabled: false,
+            status: PlaybackStatus::Loading,
+            position_secs: 0.0,
+            start_offset_secs: 0.0,
+            track_base_pos_secs: 0.0,
+            buffered_percent: 0.0,
+            generation: 1,
+            is_crossfading: false,
+            pause_requested: false,
+        }))
+    }
+
+    pub(crate) fn clamped_position(&self, raw_player_pos: f64) -> f64 {
+        let total = (self.start_offset_secs + raw_player_pos - self.track_base_pos_secs).max(0.0);
+        if self.duration > 0.0 {
+            total.min(self.duration)
+        } else {
+            total
+        }
+    }
+}
+
+fn is_input_complete(input: &MediaInput) -> bool {
+    match input {
+        MediaInput::Local { .. } => true,
+        MediaInput::Progressive(stream) => stream.is_finished_ok(),
+    }
+}
+
+/// Clamps a requested seek position to `[0.0, (duration - 0.5).max(0.0)]` when `duration > 0.0`.
+pub fn clamp_seek_position(pos: f64, duration: f64) -> f64 {
+    let clamped = pos.max(0.0);
+    if duration > 0.0 {
+        clamped.min((duration - 0.5).max(0.0))
+    } else {
+        clamped
+    }
+}
+
+fn sink_recovery_snapshot(meta: &PlaybackMetadata, player_pos: f64) -> (String, f64, bool, bool) {
+    let active_url = meta.url.clone();
+    let was_playing = meta.status == PlaybackStatus::Playing;
+    let should_restore =
+        !active_url.is_empty() && (was_playing || meta.status == PlaybackStatus::Paused);
+    let saved_pos = if player_pos > 0.0 {
+        meta.clamped_position(player_pos)
+    } else {
+        meta.position_secs
+    };
+    (active_url, saved_pos, was_playing, should_restore)
+}
+
+const SINK_RECOVERY_COOLDOWN: Duration = Duration::from_secs(2);
 
 struct ActiveTrackSource {
     url: String,
@@ -233,6 +295,7 @@ pub struct AudioPlayer {
     stream_cache: Mutex<StreamCache>,
     queued_tracks: Mutex<VecDeque<QueuedTrack>>,
     selected_device_id: Mutex<Option<String>>,
+    last_sink_recovery_attempt: Mutex<Option<Instant>>,
     compressor_params: Arc<CompressorParams>,
     visualizer: VisualizerEngine,
 }
@@ -275,6 +338,7 @@ impl AudioPlayer {
             stream_cache: Mutex::new(StreamCache::new(cache_dir)),
             queued_tracks: Mutex::new(VecDeque::new()),
             selected_device_id: Mutex::new(None),
+            last_sink_recovery_attempt: Mutex::new(None),
             compressor_params: Arc::new(CompressorParams::new()),
             visualizer: VisualizerEngine::new(),
         }
@@ -282,6 +346,17 @@ impl AudioPlayer {
 
     pub fn set_cache_dir(&self, dir: PathBuf) {
         self.stream_cache.lock().unwrap().set_cache_dir(dir);
+    }
+
+    /// Sets a fallback duration hint for the currently loaded URL when container probing returned `0.0`.
+    pub fn set_duration_hint(&self, url: &str, duration_secs: f64) {
+        if !duration_secs.is_finite() || duration_secs <= 0.0 {
+            return;
+        }
+        let mut meta = self.meta.lock().unwrap();
+        if meta.url == url && meta.duration <= 0.0 {
+            meta.duration = duration_secs;
+        }
     }
 
     fn open_sink_for_device(
@@ -379,11 +454,7 @@ impl AudioPlayer {
             if let (Some(src_cancel), Some(out_input)) =
                 (cf.outgoing_source_cancel, cf.outgoing_input)
             {
-                let already_complete = match &out_input {
-                    MediaInput::Local { .. } => true,
-                    MediaInput::Progressive(stream) => stream.is_finished_ok(),
-                };
-                if !already_complete {
+                if !is_input_complete(&out_input) {
                     src_cancel.store(true, Ordering::Release);
                     out_input.cancel();
                     if let Some(ref url) = cf.outgoing_url {
@@ -413,11 +484,7 @@ impl AudioPlayer {
         input: &MediaInput,
         cancel: &Arc<AtomicBool>,
     ) {
-        let already_complete = match input {
-            MediaInput::Local { .. } => true,
-            MediaInput::Progressive(stream) => stream.is_finished_ok(),
-        };
-        if !already_complete {
+        if !is_input_complete(input) {
             cancel.store(true, Ordering::Release);
             input.cancel();
             self.stream_cache.lock().unwrap().remove(url);
@@ -425,11 +492,7 @@ impl AudioPlayer {
     }
 
     fn cancel_source_if_incomplete(src: &ActiveTrackSource) {
-        let already_complete = match &src.input {
-            MediaInput::Local { .. } => true,
-            MediaInput::Progressive(stream) => stream.is_finished_ok(),
-        };
-        if !already_complete {
+        if !is_input_complete(&src.input) {
             src.cancel.store(true, Ordering::Release);
             src.input.cancel();
         }
@@ -507,6 +570,38 @@ impl AudioPlayer {
         Ok(())
     }
 
+    fn build_configured_player(
+        &self,
+        decode_handle: MediaInput,
+        start_pos: f64,
+        volume: f32,
+        rate: f32,
+        start_paused: bool,
+        boundary_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<Arc<Player>, String> {
+        let new_player = {
+            let sink_guard = self.sink.lock().unwrap();
+            let mixer_sink = sink_guard.as_ref().ok_or("Audio sink not initialized")?;
+            Player::connect_new(mixer_sink.mixer())
+        };
+
+        new_player.pause();
+        new_player.set_volume(volume);
+        new_player.set_speed(rate);
+
+        if let Err(e) = self.decode_and_append(&new_player, decode_handle, start_pos, boundary_flag)
+        {
+            new_player.stop();
+            return Err(e);
+        }
+
+        if !start_paused {
+            new_player.play();
+        }
+
+        Ok(Arc::new(new_player))
+    }
+
     pub fn load_source(
         &self,
         path_or_url: &str,
@@ -515,8 +610,9 @@ impl AudioPlayer {
     ) -> Result<AudioState, String> {
         let initial_pos = position_secs.unwrap_or(0.0).max(0.0);
 
-        // Immediately bump generation, stop outgoing audio, and mark Loading before waiting on load_lock
-        // so any concurrent in-flight load sees the newer generation and aborts without playing.
+        // Bump generation and mark Loading before waiting on load_lock so any concurrent
+        // in-flight load sees the newer generation and aborts without playing.
+        // Keep the old player running while opening/probing the new input to avoid silence gaps.
         let current_gen = {
             let mut meta = self.meta.lock().unwrap();
             meta.generation = meta.generation.wrapping_add(1);
@@ -534,22 +630,6 @@ impl AudioPlayer {
 
         self.cancel_queued_tracks();
         self.cancel_active_crossfade();
-        {
-            let mut player_guard = self.player.lock().unwrap();
-            if let Some(old_player) = player_guard.take() {
-                old_player.stop();
-            }
-        }
-        {
-            let mut active = self.active_source.lock().unwrap();
-            if let Some(old_src) = active.take() {
-                self.cancel_track_source_if_incomplete(
-                    &old_src.url,
-                    &old_src.input,
-                    &old_src.cancel,
-                );
-            }
-        }
 
         let _load_guard = self.load_lock.lock().unwrap();
 
@@ -599,26 +679,21 @@ impl AudioPlayer {
             (meta.volume, meta.duck_factor, meta.playback_rate)
         };
 
-        let new_player = {
-            let sink_guard = self.sink.lock().unwrap();
-            let Some(mixer_sink) = sink_guard.as_ref() else {
+        let new_player_arc = match self.build_configured_player(
+            decode_handle,
+            initial_pos,
+            current_volume * duck_factor,
+            playback_rate,
+            true,
+            None,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
                 mark_error();
-                return Err("Audio sink not initialized".to_string());
-            };
-            Player::connect_new(mixer_sink.mixer())
+                return Err(e);
+            }
         };
 
-        new_player.pause();
-        new_player.set_volume(current_volume * duck_factor);
-        new_player.set_speed(playback_rate);
-
-        if let Err(e) = self.decode_and_append(&new_player, decode_handle, initial_pos, None) {
-            new_player.stop();
-            mark_error();
-            return Err(e);
-        }
-
-        let new_player_arc = Arc::new(new_player);
         let mut aborted = false;
         {
             let mut player_guard = self.player.lock().unwrap();
@@ -656,14 +731,17 @@ impl AudioPlayer {
             return Ok(self.get_state());
         }
 
-        {
+        let old_src = {
             let mut active = self.active_source.lock().unwrap();
-            *active = Some(ActiveTrackSource {
+            active.replace(ActiveTrackSource {
                 url: path_or_url.to_string(),
                 input,
                 duration: duration_secs,
                 cancel,
-            });
+            })
+        };
+        if let Some(old_src) = old_src {
+            self.cancel_track_source_if_incomplete(&old_src.url, &old_src.input, &old_src.cancel);
         }
 
         Ok(self.get_state())
@@ -679,22 +757,7 @@ impl AudioPlayer {
         }
 
         // Use an isolated dummy metadata arc so preloading never clobbers the playing track's buffered_percent
-        let dummy_meta = Arc::new(Mutex::new(PlaybackMetadata {
-            url: path_or_url.to_string(),
-            duration: 0.0,
-            volume: 1.0,
-            duck_factor: 1.0,
-            playback_rate: 1.0,
-            loop_enabled: false,
-            status: PlaybackStatus::Loading,
-            position_secs: 0.0,
-            start_offset_secs: 0.0,
-            track_base_pos_secs: 0.0,
-            buffered_percent: 0.0,
-            generation: 1,
-            is_crossfading: false,
-            pause_requested: false,
-        }));
+        let dummy_meta = PlaybackMetadata::dummy(path_or_url);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let input = MediaInput::open(path_or_url, dummy_meta, 1, Arc::clone(&cancel))?;
@@ -729,22 +792,7 @@ impl AudioPlayer {
             return Err("Cannot queue gapless while player is empty".to_string());
         }
 
-        let dummy_meta = Arc::new(Mutex::new(PlaybackMetadata {
-            url: path_or_url.to_string(),
-            duration: 0.0,
-            volume: 1.0,
-            duck_factor: 1.0,
-            playback_rate: 1.0,
-            loop_enabled: false,
-            status: PlaybackStatus::Loading,
-            position_secs: 0.0,
-            start_offset_secs: 0.0,
-            track_base_pos_secs: 0.0,
-            buffered_percent: 0.0,
-            generation: 1,
-            is_crossfading: false,
-            pause_requested: false,
-        }));
+        let dummy_meta = PlaybackMetadata::dummy(path_or_url);
 
         let (input, duration, cancel) = self.acquire_media_input(path_or_url, 1, dummy_meta)?;
         let decode_handle = input
@@ -852,28 +900,20 @@ impl AudioPlayer {
             (meta.volume, meta.duck_factor, meta.playback_rate)
         };
 
-        let new_player = {
-            let sink_guard = self.sink.lock().unwrap();
-            let mixer_sink = match sink_guard.as_ref() {
-                Some(s) => s,
-                None => {
-                    reset_crossfading_on_err();
-                    return Err("Audio sink not initialized".to_string());
-                }
-            };
-            Player::connect_new(mixer_sink.mixer())
+        let new_player_arc = match self.build_configured_player(
+            decode_handle,
+            0.0,
+            0.0,
+            playback_rate,
+            true,
+            None,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                reset_crossfading_on_err();
+                return Err(e);
+            }
         };
-
-        new_player.pause();
-        new_player.set_volume(0.0);
-        new_player.set_speed(playback_rate);
-        if let Err(e) = self.decode_and_append(&new_player, decode_handle, 0.0, None) {
-            new_player.stop();
-            reset_crossfading_on_err();
-            return Err(e);
-        }
-
-        let new_player_arc = Arc::new(new_player);
         let mut aborted = false;
         let mut paused_during_load = false;
 
@@ -1034,6 +1074,18 @@ impl AudioPlayer {
     }
 
     pub fn play(&self) -> Result<AudioState, String> {
+        if self.sink_invalidated.load(Ordering::Acquire) {
+            let should_recover = {
+                let meta = self.meta.lock().unwrap();
+                !meta.url.is_empty()
+                    && (meta.status == PlaybackStatus::Playing
+                        || meta.status == PlaybackStatus::Paused)
+            };
+            if should_recover {
+                let _ = self.recover_output_sink()?;
+            }
+        }
+
         let player_guard = self.player.lock().unwrap();
         let mut meta = self.meta.lock().unwrap();
         if let Some(ref player) = *player_guard {
@@ -1074,12 +1126,7 @@ impl AudioPlayer {
                 player.set_volume(meta.volume * meta.duck_factor);
             }
             if pos > 0.0 {
-                let total = (meta.start_offset_secs + pos - meta.track_base_pos_secs).max(0.0);
-                meta.position_secs = if meta.duration > 0.0 {
-                    total.min(meta.duration)
-                } else {
-                    total
-                };
+                meta.position_secs = meta.clamped_position(pos);
             }
             meta.pause_requested = true;
             meta.status = PlaybackStatus::Paused;
@@ -1140,15 +1187,15 @@ impl AudioPlayer {
     }
 
     pub fn seek(&self, position_secs: f64) -> Result<AudioState, String> {
-        let (url, track_base_pos_secs) = {
+        let (url, track_base_pos_secs, duration) = {
             let meta = self.meta.lock().unwrap();
             if meta.url.is_empty() {
                 return Err("No audio loaded to seek".to_string());
             }
-            (meta.url.clone(), meta.track_base_pos_secs)
+            (meta.url.clone(), meta.track_base_pos_secs, meta.duration)
         };
 
-        let pos = position_secs.max(0.0);
+        let pos = clamp_seek_position(position_secs, duration);
         let seek_duration = Duration::from_secs_f64(track_base_pos_secs + pos);
 
         let player_opt = self.player.lock().unwrap().clone();
@@ -1175,10 +1222,19 @@ impl AudioPlayer {
     }
 
     fn seek_by_reload(&self, url: &str, pos: f64) -> Result<(), String> {
+        let _load_guard = self.load_lock.lock().unwrap();
+        self.seek_by_reload_locked(url, pos)
+    }
+
+    fn seek_by_reload_locked(&self, url: &str, pos: f64) -> Result<(), String> {
         self.ensure_device_sink()?;
         self.cancel_active_crossfade();
 
-        let seek_gen = self.meta.lock().unwrap().generation;
+        let (seek_gen, meta_duration) = {
+            let meta = self.meta.lock().unwrap();
+            (meta.generation, meta.duration)
+        };
+        let pos = clamp_seek_position(pos, meta_duration);
 
         let clone_opt = {
             let active = self.active_source.lock().unwrap();
@@ -1218,18 +1274,16 @@ impl AudioPlayer {
             (meta.volume, meta.duck_factor, meta.playback_rate)
         };
 
-        let new_player = {
-            let sink_guard = self.sink.lock().unwrap();
-            let mixer_sink = sink_guard.as_ref().ok_or("Audio sink not initialized")?;
-            Player::connect_new(mixer_sink.mixer())
-        };
+        let clamped_pos = clamp_seek_position(pos, duration_secs.max(meta_duration));
+        let new_player_arc = self.build_configured_player(
+            decode_handle,
+            clamped_pos,
+            current_volume * duck_factor,
+            playback_rate,
+            true,
+            None,
+        )?;
 
-        new_player.pause();
-        new_player.set_volume(current_volume * duck_factor);
-        new_player.set_speed(playback_rate);
-        self.decode_and_append(&new_player, decode_handle, pos, None)?;
-
-        let new_player_arc = Arc::new(new_player);
         let mut aborted = false;
         {
             let mut player_guard = self.player.lock().unwrap();
@@ -1247,10 +1301,12 @@ impl AudioPlayer {
                     old.stop();
                 }
                 *player_guard = Some(Arc::clone(&new_player_arc));
-                meta.position_secs = pos;
-                meta.start_offset_secs = pos;
+                meta.position_secs = clamped_pos;
+                meta.start_offset_secs = clamped_pos;
                 meta.track_base_pos_secs = 0.0;
-                meta.duration = duration_secs;
+                if duration_secs > 0.0 {
+                    meta.duration = duration_secs;
+                }
                 meta.status = if should_play {
                     PlaybackStatus::Playing
                 } else {
@@ -1310,11 +1366,6 @@ impl AudioPlayer {
         let mut meta = self.meta.lock().unwrap();
         meta.loop_enabled = enabled;
         drop(meta);
-        Ok(self.get_state())
-    }
-
-    pub fn set_compressor_enabled(&self, enabled: bool) -> Result<AudioState, String> {
-        self.compressor_params.set_enabled(enabled);
         Ok(self.get_state())
     }
 
@@ -1415,19 +1466,18 @@ impl AudioPlayer {
     }
 
     pub fn recover_output_sink(&self) -> Result<AudioState, String> {
-        // Capture current playback state before dropping old player & sink
+        let _load_guard = self.load_lock.lock().unwrap();
+
+        // Capture playback state directly from metadata (not get_state(), which may
+        // transiently report Ended if player.empty() happened because the sink died).
         let (url, saved_pos, was_playing, should_restore) = {
-            let state = self.get_state();
-            let active_url = state.url.clone().unwrap_or_default();
-            let restore = !active_url.is_empty()
-                && (state.status == PlaybackStatus::Playing
-                    || state.status == PlaybackStatus::Paused);
-            (
-                active_url,
-                state.current_time,
-                state.status == PlaybackStatus::Playing,
-                restore,
-            )
+            let player_guard = self.player.lock().unwrap();
+            let meta = self.meta.lock().unwrap();
+            let player_pos = player_guard
+                .as_ref()
+                .map(|p| p.get_pos().as_secs_f64())
+                .unwrap_or(0.0);
+            sink_recovery_snapshot(&meta, player_pos)
         };
 
         // Drop old player first, then old sink
@@ -1451,11 +1501,25 @@ impl AudioPlayer {
         }
 
         if should_restore {
-            self.seek_by_reload(&url, saved_pos)?;
+            self.seek_by_reload_locked(&url, saved_pos)?;
             if was_playing {
-                let _ = self.play();
+                let player_guard = self.player.lock().unwrap();
+                let mut meta = self.meta.lock().unwrap();
+                if let Some(ref p) = *player_guard {
+                    if !p.empty() {
+                        meta.pause_requested = false;
+                        p.play();
+                        meta.status = PlaybackStatus::Playing;
+                    }
+                }
             } else {
-                let _ = self.pause();
+                let player_guard = self.player.lock().unwrap();
+                let mut meta = self.meta.lock().unwrap();
+                if let Some(ref p) = *player_guard {
+                    p.pause();
+                }
+                meta.pause_requested = true;
+                meta.status = PlaybackStatus::Paused;
             }
         }
 
@@ -1517,18 +1581,31 @@ impl AudioPlayer {
         let meta = self.meta.lock().unwrap();
         let selected_device_id = self.selected_device_id.lock().unwrap().clone();
 
+        let status = if meta.status == PlaybackStatus::Paused {
+            PlaybackStatus::Paused
+        } else if let Some(ref player) = *player_guard {
+            if player.empty() && !meta.url.is_empty() && !meta.is_crossfading {
+                PlaybackStatus::Ended
+            } else if meta.status == PlaybackStatus::Loading {
+                PlaybackStatus::Loading
+            } else if player.is_paused() {
+                PlaybackStatus::Paused
+            } else {
+                PlaybackStatus::Playing
+            }
+        } else if meta.status == PlaybackStatus::Loading {
+            PlaybackStatus::Loading
+        } else {
+            meta.status
+        };
+
         let current_time = if let Some(ref player) = *player_guard {
-            if player.empty() && meta.duration > 0.0 {
+            if player.empty() && status == PlaybackStatus::Ended && meta.duration > 0.0 {
                 meta.duration
             } else {
                 let pos = player.get_pos().as_secs_f64();
                 if pos > 0.0 {
-                    let total = (meta.start_offset_secs + pos - meta.track_base_pos_secs).max(0.0);
-                    if meta.duration > 0.0 {
-                        total.min(meta.duration)
-                    } else {
-                        total
-                    }
+                    meta.clamped_position(pos)
                 } else {
                     meta.position_secs
                 }
@@ -1547,24 +1624,6 @@ impl AudioPlayer {
             !player.is_paused() && !player.empty()
         } else {
             false
-        };
-
-        let status = if meta.status == PlaybackStatus::Paused {
-            PlaybackStatus::Paused
-        } else if let Some(ref player) = *player_guard {
-            if player.empty() && !meta.url.is_empty() && !meta.is_crossfading {
-                PlaybackStatus::Ended
-            } else if meta.status == PlaybackStatus::Loading {
-                PlaybackStatus::Loading
-            } else if player.is_paused() {
-                PlaybackStatus::Paused
-            } else {
-                PlaybackStatus::Playing
-            }
-        } else if meta.status == PlaybackStatus::Loading {
-            PlaybackStatus::Loading
-        } else {
-            meta.status
         };
 
         AudioState {
@@ -1590,9 +1649,36 @@ impl AudioPlayer {
     /// Advances position tracking, detects gapless transitions, and handles `loop_enabled`.
     /// Returns `true` if a gapless track transition occurred.
     pub fn tick_position(&self, delta_secs: f64) -> bool {
+        let sink_invalidated = self.sink_invalidated.load(Ordering::Acquire);
+        if sink_invalidated {
+            let has_active_track = {
+                let meta = self.meta.lock().unwrap();
+                !meta.url.is_empty()
+                    && (meta.status == PlaybackStatus::Playing
+                        || meta.status == PlaybackStatus::Paused)
+            };
+            if has_active_track {
+                let should_attempt = {
+                    let mut last = self.last_sink_recovery_attempt.lock().unwrap();
+                    let ready = last
+                        .map(|t| t.elapsed() >= SINK_RECOVERY_COOLDOWN)
+                        .unwrap_or(true);
+                    if ready {
+                        *last = Some(Instant::now());
+                    }
+                    ready
+                };
+                if should_attempt {
+                    if let Err(e) = self.recover_output_sink() {
+                        log::warn!("[AudioPlayer] Auto sink recovery failed: {}", e);
+                    }
+                }
+                return false;
+            }
+        }
+
         let transitioned = self.check_gapless_transition();
-        let has_valid_sink =
-            !self.sink_invalidated.load(Ordering::Acquire) && self.sink.lock().unwrap().is_some();
+        let has_valid_sink = !sink_invalidated && self.sink.lock().unwrap().is_some();
 
         let (should_loop, loop_url) = {
             let player_guard = self.player.lock().unwrap();
@@ -1625,13 +1711,7 @@ impl AudioPlayer {
                     {
                         let pos = player.get_pos().as_secs_f64();
                         if pos > 0.0 {
-                            let total =
-                                (meta.start_offset_secs + pos - meta.track_base_pos_secs).max(0.0);
-                            meta.position_secs = if meta.duration > 0.0 {
-                                total.min(meta.duration)
-                            } else {
-                                total
-                            };
+                            meta.position_secs = meta.clamped_position(pos);
                         } else if has_valid_sink && !player.empty() {
                             meta.position_secs += delta_secs * (meta.playback_rate as f64);
                             if meta.duration > 0.0 && meta.position_secs > meta.duration {
@@ -1937,5 +2017,98 @@ mod tests {
         let state = player.queue_gapless("invalid://should-not-open").unwrap();
         assert!(state.loop_enabled);
         assert!(player.queued_tracks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_clamp_seek_position_bounds() {
+        assert_eq!(clamp_seek_position(-5.0, 100.0), 0.0);
+        assert_eq!(clamp_seek_position(42.0, 100.0), 42.0);
+        assert_eq!(clamp_seek_position(100.0, 100.0), 99.5);
+        assert_eq!(clamp_seek_position(150.0, 100.0), 99.5);
+        assert_eq!(clamp_seek_position(0.4, 0.3), 0.0);
+        // Unknown duration (0.0) does not cap positive seek positions
+        assert_eq!(clamp_seek_position(123.0, 0.0), 123.0);
+        assert_eq!(clamp_seek_position(-2.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn test_get_state_empty_player_does_not_jump_to_duration_when_paused_or_loading() {
+        let player = AudioPlayer::new();
+        let (_mixer, _mixer_source) = rodio::mixer::mixer(
+            NonZero::new(2).unwrap(),
+            NonZero::new(48000).unwrap(),
+        );
+        let empty_player = Arc::new(Player::connect_new(&_mixer));
+        *player.player.lock().unwrap() = Some(empty_player);
+
+        // Paused with empty player must keep saved position_secs, NOT jump to duration
+        {
+            let mut meta = player.meta.lock().unwrap();
+            meta.url = "https://example.com/song.mp3".to_string();
+            meta.duration = 200.0;
+            meta.position_secs = 45.0;
+            meta.status = PlaybackStatus::Paused;
+        }
+        let paused_state = player.get_state();
+        assert_eq!(paused_state.status, PlaybackStatus::Paused);
+        assert_eq!(paused_state.current_time, 45.0);
+
+        // Crossfading with empty player stays Loading/Playing, NOT jump to duration
+        {
+            let mut meta = player.meta.lock().unwrap();
+            meta.status = PlaybackStatus::Loading;
+            meta.is_crossfading = true;
+        }
+        let loading_state = player.get_state();
+        assert_eq!(loading_state.status, PlaybackStatus::Loading);
+        assert_eq!(loading_state.current_time, 45.0);
+
+        // Ended with empty player SHOULD report duration
+        {
+            let mut meta = player.meta.lock().unwrap();
+            meta.status = PlaybackStatus::Playing;
+            meta.is_crossfading = false;
+        }
+        let ended_state = player.get_state();
+        assert_eq!(ended_state.status, PlaybackStatus::Ended);
+        assert_eq!(ended_state.current_time, 200.0);
+    }
+
+    #[test]
+    fn test_sink_recovery_snapshot_restores_playing_and_paused_tracks() {
+        let mut meta = PlaybackMetadata {
+            url: "https://example.com/track.mp3".to_string(),
+            duration: 180.0,
+            volume: 1.0,
+            duck_factor: 1.0,
+            playback_rate: 1.0,
+            loop_enabled: false,
+            status: PlaybackStatus::Playing,
+            position_secs: 60.0,
+            start_offset_secs: 10.0,
+            track_base_pos_secs: 0.0,
+            buffered_percent: 100.0,
+            generation: 1,
+            is_crossfading: false,
+            pause_requested: false,
+        };
+
+        let (url, saved_pos, was_playing, should_restore) = sink_recovery_snapshot(&meta, 25.0);
+        assert_eq!(url, "https://example.com/track.mp3");
+        assert_eq!(saved_pos, 35.0);
+        assert!(was_playing);
+        assert!(should_restore);
+
+        meta.status = PlaybackStatus::Paused;
+        let (_, saved_pos_fallback, was_playing_paused, should_restore_paused) =
+            sink_recovery_snapshot(&meta, 0.0);
+        assert_eq!(saved_pos_fallback, 60.0);
+        assert!(!was_playing_paused);
+        assert!(should_restore_paused);
+
+        meta.status = PlaybackStatus::Ended;
+        let (_, _, was_playing_ended, should_restore_ended) = sink_recovery_snapshot(&meta, 0.0);
+        assert!(!was_playing_ended);
+        assert!(!should_restore_ended);
     }
 }

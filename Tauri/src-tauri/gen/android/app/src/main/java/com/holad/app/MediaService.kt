@@ -61,6 +61,9 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         var isPlaybackActive: Boolean = false
             private set
 
+        @Volatile
+        var isConnectActive: Boolean = false
+
         var isAppInForeground: Boolean = true
             private set
 
@@ -106,6 +109,17 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             Log.i("MediaService", "setAppInForeground: inForeground=$inForeground")
             isAppInForeground = inForeground
             instance?.handleForegroundStateChange(inForeground)
+        }
+
+        @JvmStatic
+        fun setConnectActive(active: Boolean) {
+            if (isConnectActive == active) return
+            Log.i("MediaService", "setConnectActive: active=$active")
+            isConnectActive = active
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                svc.handleConnectActiveChange(active)
+            }
         }
 
         @Volatile
@@ -217,9 +231,11 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
     private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val releaseLocksRunnable = Runnable {
-        Log.i("MediaService", "releaseLocksRunnable: grace period expired, releasing locks")
+        Log.i("MediaService", "releaseLocksRunnable: grace period expired, releasing locks (isConnectActive=$isConnectActive)")
         releaseWakeLock()
-        releaseWifiLock()
+        if (!isConnectActive) {
+            releaseWifiLock()
+        }
         if (!resumeOnFocusGain) {
             abandonAudioFocus()
         }
@@ -719,13 +735,44 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
         listener?.onMediaAction("nexttrack")
     }
 
+    fun handleConnectActiveChange(active: Boolean) {
+        if (active) {
+            acquireWifiLock()
+        } else {
+            if (!isPlayingState) {
+                mainHandler.removeCallbacks(releaseLocksRunnable)
+                mainHandler.postDelayed(releaseLocksRunnable, 15_000L)
+            } else if (!isStreamingState) {
+                releaseWifiLock()
+            }
+        }
+    }
+
+    private fun scheduleOrReleaseLocks(effectiveIsPlaying: Boolean, isStreaming: Boolean) {
+        if (effectiveIsPlaying) {
+            mainHandler.removeCallbacks(releaseLocksRunnable)
+            markPlaybackStarted()
+            acquireWakeLock()
+            if (isStreaming || isConnectActive) {
+                acquireWifiLock()
+            } else {
+                releaseWifiLock()
+            }
+        } else {
+            mainHandler.removeCallbacks(releaseLocksRunnable)
+            mainHandler.postDelayed(releaseLocksRunnable, 15_000L)
+        }
+    }
+
     fun handleStop() {
         Log.i("MediaService", "handleStop invoked")
         mainHandler.removeCallbacks(releaseLocksRunnable)
         isPlayingState = false
         syncPlaybackActiveFlag()
         releaseWakeLock()
-        releaseWifiLock()
+        if (!isConnectActive) {
+            releaseWifiLock()
+        }
         abandonAudioFocus()
         val listener = actionListener ?: MediaSessionPlugin.instance
         listener?.onMediaAction("stop")
@@ -849,22 +896,10 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
             0f
         }
 
-        if (effectiveIsPlaying) {
-            mainHandler.removeCallbacks(releaseLocksRunnable)
-            markPlaybackStarted()
-            acquireWakeLock()
-            if (isStreaming) {
-                acquireWifiLock()
-            } else {
-                releaseWifiLock()
-            }
-        } else {
-            if (wasPlaying) {
-                markPlaybackPaused()
-            }
-            mainHandler.removeCallbacks(releaseLocksRunnable)
-            mainHandler.postDelayed(releaseLocksRunnable, 15_000L)
+        if (!effectiveIsPlaying && wasPlaying) {
+            markPlaybackPaused()
         }
+        scheduleOrReleaseLocks(effectiveIsPlaying, isStreaming)
 
         val state = if (effectiveIsPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
         val actions = PlaybackStateCompat.ACTION_PLAY or

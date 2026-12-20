@@ -23,9 +23,11 @@
 # Keep JNI entry points and native callbacks invoked by Rust
 -keep class com.holad.app.MediaService {
     public static void updateFromNative(java.lang.String, java.lang.String, java.lang.String, java.lang.String, double, boolean, double, float, boolean);
+    public static void setConnectActive(boolean);
 }
 -keepclassmembers class com.holad.app.MediaSessionPlugin {
     native boolean nativeOnMediaAction(java.lang.String, double);
+    native void nativeOnAudioDeviceChanged(java.lang.String);
 }
 -keepclassmembers class com.holad.app.MainActivity {
     public static native void initNdkContext(android.content.Context);
