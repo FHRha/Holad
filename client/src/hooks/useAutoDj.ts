@@ -32,7 +32,7 @@ export function useAutoDj() {
         !isAutoDjEnabled ||
         (autoDjRepeatBehavior === 'pause_on_repeat' && repeatMode !== 'none') ||
         queue.length === 0 ||
-        currentIndex < queue.length - 2
+        currentIndex < queue.length - 5
       ) {
         return;
       }

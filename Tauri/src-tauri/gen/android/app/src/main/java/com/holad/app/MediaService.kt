@@ -951,13 +951,14 @@ class MediaService : Service(), AudioManager.OnAudioFocusChangeListener {
                 }
             }
         } else {
-            if (wasPlaying || isForegroundService) {
+            if (isAppInForeground && isForegroundService) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 isForegroundService = false
                 syncPlaybackActiveFlag()
-                if (!isAppInForeground) {
-                    refreshNotification()
-                }
+            } else if (!isAppInForeground && (wasPlaying || isForegroundService)) {
+                // Keep FGS alive while backgrounded so a subsequent remote/shade play()
+                // does not throw ForegroundServiceStartNotAllowedException on Android 12+.
+                refreshNotification()
             }
         }
     }

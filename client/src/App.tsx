@@ -61,6 +61,7 @@ const SettingsModal = lazy(() => import('./components/modals/SettingsModal'));
 const NowPlayingModal = lazy(() => import('./components/common/NowPlayingModal'));
 const MobileSearchOverlay = lazy(() => import('./components/modals/MobileSearchOverlay'));
 const UpdateModal = lazy(() => import('./components/modals/UpdateModal'));
+const BatteryOptimizationModal = lazy(() => import('./components/modals/BatteryOptimizationModal'));
 const UnignoreTrackModal = lazy(() => import('./components/modals/UnignoreTrackModal'));
 const JamJoinDialog = lazy(() => import('./components/modals/JamJoinDialog'));
 const DemoCapacityView = lazy(() => import('./components/views/DemoCapacityView'));
@@ -484,6 +485,7 @@ function MainAppContent() {
             <SettingsModal />
             {isOfflineModalOpen && <OfflineModeModal isOpen={isOfflineModalOpen} onClose={() => setOfflineModalOpen(false)} />}
             <UpdateModal />
+            <BatteryOptimizationModal />
             <UnignoreTrackModal />
           </Suspense>
         </div>
