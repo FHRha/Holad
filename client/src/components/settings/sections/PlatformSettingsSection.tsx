@@ -17,6 +17,7 @@ import { UpdateService } from '../../../services/UpdateService';
 import { openExternalLink } from '../../../utils/linkHelper';
 import { clearAppCache } from '../../../utils/storage';
 import { isTauriDesktop, isTauriMobile } from '../../../utils/platform';
+import { appendSessionLog } from '../../../services/sessionLogService';
 import SettingSection from '../SettingSection';
 import { SettingToggle } from '../controls';
 import SessionLogsModal from '../../modals/SessionLogsModal';
@@ -69,8 +70,8 @@ export default function PlatformSettingsSection({
         if (mounted && typeof res?.ignoring === 'boolean') {
           setIgnoringBattery(res.ignoring);
         }
-      } catch {
-        // Older native builds may not implement this command
+      } catch (err: any) {
+        appendSessionLog('warn', 'Battery', `isIgnoringBatteryOptimizations failed: ${err?.message || err}`);
       }
     };
 
@@ -113,7 +114,9 @@ export default function PlatformSettingsSection({
   }, [isMobileMode, settings]);
 
   const handleRequestIgnoreBattery = () => {
-    invoke('plugin:mediaSession|requestIgnoreBatteryOptimizations').catch(() => {});
+    invoke('plugin:mediaSession|requestIgnoreBatteryOptimizations').catch((err: any) => {
+      appendSessionLog('error', 'Battery', `requestIgnoreBatteryOptimizations failed: ${err?.message || err}`);
+    });
   };
 
   const handleLogout = () => {

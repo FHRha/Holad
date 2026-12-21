@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -20,11 +21,13 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
@@ -39,10 +42,18 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+
+@InvokeArg
+class SaveLogFileArgs {
+    var content: String? = null
+    var fileName: String? = null
+}
 
 @InvokeArg
 class MediaMetadataArgs {
@@ -966,5 +977,63 @@ class MediaSessionPlugin(private val activity: Activity) : Plugin(activity), Med
                 }
             }
         }
+    }
+
+    @Command
+    fun saveLogFile(invoke: Invoke) {
+        val args = invoke.parseArgs(SaveLogFileArgs::class.java)
+        val content = args.content ?: ""
+        val rawName = args.fileName?.trim().takeUnless { it.isNullOrEmpty() } ?: "holad-session.log"
+        val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+        Thread {
+            try {
+                val bytes = content.toByteArray(Charsets.UTF_8)
+                val savedPath: String
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = activity.contentResolver
+                    val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    // Replace previous export with the same name so Downloads never bloats
+                    try {
+                        resolver.delete(
+                            collection,
+                            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                            arrayOf(safeName)
+                        )
+                    } catch (_: Exception) {}
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(collection, values)
+                        ?: throw IllegalStateException("MediaStore.Downloads.insert returned null")
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: throw IllegalStateException("Failed to open output stream for $uri")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    savedPath = "Downloads/$safeName"
+                } else {
+                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (!downloadsDir.exists()) downloadsDir.mkdirs()
+                    val outFile = File(downloadsDir, safeName)
+                    FileOutputStream(outFile, false).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    savedPath = outFile.absolutePath
+                }
+                logToNative("info", "Logs", "Exported log file to $savedPath (${bytes.size} bytes)")
+                invoke.resolve(JSObject().apply { put("path", savedPath) })
+            } catch (e: Exception) {
+                Log.e(TAG, "saveLogFile failed", e)
+                logToNative("error", "Logs", "saveLogFile failed: ${e.message}")
+                invoke.reject("Failed to save log file: ${e.message}", e)
+            }
+        }.start()
     }
 }

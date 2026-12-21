@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, RefreshCw, Copy, Check, Trash2, ScrollText, Download } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { isTauriMobile } from '../../utils/platform';
 import {
   getSessionLogs,
   getSessionLogLevel,
@@ -97,6 +99,8 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
   const [logFilePath, setLogFilePath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadLogs = useCallback(async () => {
@@ -164,9 +168,25 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
     }, 2000);
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     const text = formatSessionLogsText(filteredEntries);
     if (!text) return;
+    setSaveError(null);
+    setSavedPath(null);
+
+    if (isTauriMobile()) {
+      try {
+        const res = await invoke<{ path?: string }>('plugin:mediaSession|saveLogFile', {
+          content: text,
+          fileName: 'holad-session.log',
+        });
+        setSavedPath(res?.path || 'Downloads/holad-session.log');
+      } catch (err: any) {
+        setSaveError(String(err?.message || err || 'Не удалось сохранить файл'));
+      }
+      return;
+    }
+
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -176,6 +196,7 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    setSavedPath('holad-session.log');
   };
 
   const handleClear = async () => {
@@ -327,7 +348,19 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
         </div>
 
         {/* Footer Actions */}
-        <div className="px-3 py-3 sm:px-5 sm:py-3.5 border-t border-border flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-3 py-3 sm:px-5 sm:py-3.5 border-t border-border flex flex-col gap-2 shrink-0">
+          {(savedPath || saveError) && (
+            <div
+              className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                saveError
+                  ? 'bg-red-500/10 border-red-500/30 text-red-400'
+                  : 'bg-primary/10 border-primary/20 text-primary'
+              }`}
+            >
+              {saveError ? `Ошибка сохранения: ${saveError}` : `Сохранено: ${savedPath}`}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -351,7 +384,7 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
 
             <button
               type="button"
-              onClick={handleDownload}
+              onClick={() => void handleDownload()}
               disabled={filteredEntries.length === 0}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-foreground/[0.05] hover:bg-foreground/[0.1] border border-border text-foreground text-xs font-semibold transition-colors disabled:opacity-40"
             >
@@ -377,6 +410,7 @@ export default function SessionLogsModal({ isOpen, onClose }: SessionLogsModalPr
           >
             Закрыть
           </button>
+          </div>
         </div>
       </div>
     </div>

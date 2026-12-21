@@ -13,6 +13,9 @@ fn main() {
             "registerMediaListener",
             "getOutputDevice",
             "moveToBackground",
+            "isIgnoringBatteryOptimizations",
+            "requestIgnoreBatteryOptimizations",
+            "saveLogFile",
           ])
           .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands),
       )

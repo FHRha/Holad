@@ -754,6 +754,27 @@ fn update_media_controls_for_item(app: &AppHandle, item: &NativeQueueItem, is_pl
     }
 }
 
+pub fn sync_media_controls_from_state(app: &AppHandle, state: &crate::audio::player::AudioState) {
+    let Some(manager) = app.try_state::<ConnectWsManager>() else {
+        return;
+    };
+    let item_opt = manager.queue.lock().ok().and_then(|guard| {
+        if let Some(ref url) = state.url {
+            if let Some(found) = guard.items.iter().find(|i| !i.stream_url.is_empty() && i.stream_url == *url) {
+                return Some(found.clone());
+            }
+        }
+        if guard.current_index >= 0 {
+            guard.items.get(guard.current_index as usize).cloned()
+        } else {
+            None
+        }
+    });
+    if let Some(item) = item_opt {
+        update_media_controls_for_item(app, &item, state.is_playing, state.current_time);
+    }
+}
+
 pub fn cancel_pending_native_loads(app: &AppHandle) {
     if let Some(manager) = app.try_state::<ConnectWsManager>() {
         manager.load_token.fetch_add(1, Ordering::SeqCst);

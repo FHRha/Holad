@@ -13,7 +13,8 @@
           "mediaSession:getOutputDevice",
           "mediaSession:moveToBackground",
           "mediaSession:isIgnoringBatteryOptimizations",
-          "mediaSession:requestIgnoreBatteryOptimizations"
+          "mediaSession:requestIgnoreBatteryOptimizations",
+          "mediaSession:saveLogFile"
         ],
         "deny": []
       }

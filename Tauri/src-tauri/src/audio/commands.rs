@@ -308,6 +308,7 @@ pub async fn audio_load(
     .map_err(|e| format!("Audio load task failed: {}", e))??;
     crate::connect_ws::reset_retry_state(&app);
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -348,6 +349,7 @@ pub async fn audio_play(
         .await
         .map_err(|e| format!("Audio play task failed: {}", e))??;
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -362,6 +364,7 @@ pub async fn audio_pause(
         .await
         .map_err(|e| format!("Audio pause task failed: {}", e))??;
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -376,6 +379,7 @@ pub async fn audio_stop(
         .await
         .map_err(|e| format!("Audio stop task failed: {}", e))??;
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -391,6 +395,7 @@ pub async fn audio_seek(
         .map_err(|e| format!("Audio seek task failed: {}", e))??;
     let _ = app.emit("timeupdate", state.clone());
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -520,6 +525,7 @@ pub async fn audio_crossfade(
     .await
     .map_err(|e| format!("Audio crossfade task failed: {}", e))??;
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
@@ -562,6 +568,7 @@ pub async fn audio_recover_output_sink(
         .await
         .map_err(|e| format!("Audio sink recovery task failed: {}", e))??;
     emit_state(&app, &state);
+    crate::connect_ws::sync_media_controls_from_state(&app, &state);
     Ok(state)
 }
 
